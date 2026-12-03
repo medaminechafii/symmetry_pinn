@@ -26,6 +26,10 @@ SOURCES = {  # data set -> (equation, g, initial condition); the equation's F (e
     "rd_cubic":     ("reaction_diffusion", lambda u: -u**3,          "sin"),
     "rd_cubic_e01": ("reaction_diffusion", lambda u: -u**3 + 0.1*u,  "sin"),
     "fisher":       ("reaction_diffusion", lambda u: u*(1 - u),      "positive"),
+    "rd_u2":        ("reaction_diffusion", lambda u: -u**2,          "positive"),
+    "rd_u5":        ("reaction_diffusion", lambda u: -u**5,          "sin"),
+    "rd_exp":       ("reaction_diffusion", lambda u: -np.exp(u),     "sin"),
+    "burgers_u2":   ("burgers",            lambda u: -u**2,          "positive"),
 }
 SENSORS = {1000:(10,100), 200:(5,40), 50: (5,10)}
 x = np.linspace(0,L,N_X,endpoint=False)

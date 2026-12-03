@@ -4,6 +4,7 @@ True symmetries (classical Lie point symmetries, checked against the symmetry co
     g = 0              d/dx, d/dt, Galilean, scaling, projective
     g = -u^3           d/dx, d/dt, scaling
     g = -u^3 + eps u   d/dx, d/dt
+    g = -u^2 (burgers_u2)  d/dx, d/dt      (only n = 3 balances u u_x under scaling)
 """
 from symloop.equations.base import Equation
 class Burgers(Equation):
@@ -20,6 +21,7 @@ class Burgers(Equation):
         "cubic":      ("d/dx", "d/dt", "scaling"),
         "cubic_e01":  ("d/dx", "d/dt"),
         "cubic_e003": ("d/dx", "d/dt"),
+        "burgers_u2": ("d/dx", "d/dt"),
     }
     def F(self, x, t, u, u_x, u_xx, g, nu):
         return -u * u_x + nu * u_xx + g
