@@ -71,3 +71,26 @@ symmetry-pinn/
 8. reproduction test against the prototype -> merge into `main`
 9. reaction-diffusion and Fisher-KPP, then heat
 10. `compare/`: no-test ablation and oracle, then LieNLSD, then SINDy / gPINN
+
+## Reproduction finding (2026-12-03, checked while reviewing piece 6 `train.py`)
+
+Cubic baseline (N 1000, 0% noise, k 0, poly, seed 0, late hold-out), same machine (torch 2.14.1, 4 threads):
+
+| | nu_hat |
+|---|---|
+| prototype, stored in `results/oracle/metrics.jsonl` (Nov) | 0.10004222 |
+| prototype code rerun today (twice) | 0.10007247, 0.10007247 |
+| new `symloop/train.py` (three runs) | 0.10009206 every time |
+| new code + prototype residual form + prototype derivative order | 0.10007247 (bit-identical to prototype today) |
+
+- Both codes are deterministic run to run on the same setup.
+- The stored November numbers are NOT reproducible bit-for-bit today, even by the prototype itself (different
+  torch / environment). So the reproduction test (step 8) compares against the prototype **rerun today**, never
+  against stored numbers.
+- New vs prototype differ only by floating-point operation order, not by any change in the method:
+  (1) residual written u_t - F(...) (one F shared with basis.py) instead of u_t + u u_x - nu u_xx - g, and
+  (2) jets.py computes u_t before u_x (the prototype computed u_x first). With both orders switched back the result is
+  bit-identical. Rounding differences of 1e-16 grow over 4000 Adam + ~2200 L-BFGS steps to ~1e-2 in c_5,
+  much smaller than the seed spread (c_5: 0.38 seed 0 vs 0.21 seed 1).
+- Decision: keep the clean code; step 8 checks "within seed spread". A bit-exact check is possible with the
+  two orders switched in a scratch copy, if ever needed.
