@@ -7,9 +7,12 @@ Their pipeline for 1-D PDEs (tasks "burger", "heat"):
        C^T C = sum C_i^T C_i; S = sqrt(eigenvalues); generators = right singular vectors with S < threshold
        (absolute: 0.2 for their Burgers, 0.1 for heat)
     4. sparsification: min ||Q R||_1 with R^T R = I, by LADMAP (epsilon1 = epsilon2 = 1e-4)
-Our regime has no grid, only sparse noisy points, so step 1 is replaced (our choice): the derivatives come from a network
-fitted to the training observations WITHOUT physics (train.run with lam = 0), at n_points random points of the domain.
-Other differences: Adam instead of Adan (same lr); float64; the last epoch is used; a safety stop in LADMAP.
+Derivative source (cfg.deriv):
+    "data"  our regime (default): a network fitted to the training observations WITHOUT physics (train.run, lam = 0),
+            autograd derivatives at n_points random points of the domain
+    "pinn"  the same with our physics-informed baseline (lam = 1): separates derivative quality from the criterion
+    "fd"    their regime: finite differences on our dense noise-free grid (all experiments), as their compute_derivative
+    Other differences: Adam instead of Adan (same lr); float64; the last epoch is used; a safety stop in LADMAP.
 Their library order (t, x, u; W rows d_t, d_x, d_u) is converted to ours (xi, tau, phi; x, t, u) at the end.
 
     python -m compare.lienlsd --source cubic --sig 1 --k 0 --seed 0 --experiment compare
@@ -45,6 +48,7 @@ class LConfig:
     k: int = 0
     holdout: str = "late"
     seed: int = 0
+    deriv: str = "data"              # "data", "pinn" or "fd" (see the module docstring)
     n_points: int = 20000
     hidden: int = 200
     n_layers: int = 3
@@ -65,7 +69,7 @@ def run_id(cfg):
 def fit_config(cfg):
     """The data-only fit (no PDE loss) that replaces their finite differences."""
     return Config(equation=cfg.equation, source=cfg.source, n_obs=cfg.n_obs, sig_pct=cfg.sig_pct, layout=cfg.layout,
-                  k=cfg.k, holdout=cfg.holdout, seed=cfg.seed, lam=0.0)
+                   holdout=cfg.holdout, seed=cfg.seed,k=cfg.k, lam=0.0 if cfg.deriv == "data" else 1.0)
 
 
 def derivatives(cfg, experiment):
@@ -81,6 +85,21 @@ def derivatives(cfg, experiment):
     P["x"], P["t"] = x.detach().numpy(), t.detach().numpy()
     return P
 
+def derivatives_fd(cfg):
+    """Their step 1 on OUR dense, noise-free grid (all experiments): central differences, periodic in x (np.roll);
+    u_t and u_tx by central differences in t; first and last grid line in t and x dropped, as in their code."""
+    s = np.load(D.DATA / f"dense_{cfg.source}.npz")
+    t, U = s["t"], s["U"]                                          # U: (experiments, n_t, N_X)
+    dx, dt = D.x[1] - D.x[0], t[1] - t[0]
+    ddx = lambda A: (np.roll(A, -1, axis=-1) - np.roll(A, 1, axis=-1)) / (2 * dx)
+    u_x = ddx(U)
+    u_xx = (np.roll(U, -1, axis=-1) - 2 * U + np.roll(U, 1, axis=-1)) / dx ** 2
+    u_t = (U[:, 2:] - U[:, :-2]) / (2 * dt)
+    u_tx = ddx(u_t)
+    T, X = np.meshgrid(t[1:-1], D.x, indexing="ij")
+    P = dict(u=U[:, 1:-1], u_x=u_x[:, 1:-1], u_xx=u_xx[:, 1:-1], u_t=u_t, u_tx=u_tx,
+             t=np.broadcast_to(T, u_t.shape), x=np.broadcast_to(X, u_t.shape))
+    return {key: np.ascontiguousarray(v[:, :, 1:-1]).ravel() for key, v in P.items()}
 
 def mlp(n_in, hidden, n_layers):
     """Their MLP: n_layers blocks of Linear + Sigmoid, then a linear output."""
@@ -181,7 +200,7 @@ def run(cfg, experiment="compare"):
     folder = RESULTS / experiment / run_id(cfg)
     if (folder / "metrics.json").exists():
         return json.loads((folder / "metrics.json").read_text())
-    P = derivatives(cfg, experiment)
+    P = derivatives_fd(cfg) if cfg.deriv == "fd" else derivatives(cfg, experiment)
     f, f_loss = train_f(cfg, P)
     S, Vh = discover(cfg, f, P)
     V = sparsify(Vh.T, cfg.eps1, cfg.eps2).T if len(Vh) else Vh
@@ -204,7 +223,8 @@ if __name__ == "__main__":
     ap.add_argument("--sig", type=int, default=1)
     ap.add_argument("--k", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--deriv", default="data", choices=["data", "pinn", "fd"])
     ap.add_argument("--experiment", default="compare")
     a = ap.parse_args()
-    cfg = LConfig(equation=D.SOURCES[a.source][0], source=a.source, n_obs=a.n_obs, sig_pct=a.sig, k=a.k, seed=a.seed)
+    cfg = LConfig(equation=D.SOURCES[a.source][0], source=a.source, n_obs=a.n_obs, sig_pct=a.sig, k=a.k, seed=a.seed,deriv=a.deriv)
     print(json.dumps(run(cfg, a.experiment), indent=1))

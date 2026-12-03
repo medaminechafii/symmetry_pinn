@@ -457,3 +457,25 @@ by t, t^2 terms), burgers_lin (g = -u; only translations in the basis), rd_lin (
 x d/dx + 2t d/dt - 2t u d/du), heat (g = 0; 8 in the basis). All TRUE tables checked against the exact null space.
 Linear g decays fast (std of u 0.038 at t = 1.5): weak held-out signal. Pilot 10: runs/pilot10.sh (8 chains, incl. rd_exp
 with poly0 / MLP0 and cubic, g0 with poly0 as a sanity check of the new arm).
+
+Pilot 10 results (ubuntu, 2026-12-03, runs/pilot10.sh; copied to results/Untitled/): default rule, N 1000, noise 1 %, k 0.
+| chain | true non-trivial | accepted / found (distance of the true generator to the final span) | g_hat final | nu err base -> final |
+|---|---|---|---|---|
+| cubic poly0 | scaling | scaling (0.000); Galilean rejected (R 11.4) | c0 0.000, c3 -1.002 | 0.30 -> 0.15 % |
+| g0 poly0 | Gal, scal, proj | all 3 (0.000 each) | all c ~ 0 | 0.28 -> 0.11 % |
+| burgers_const poly0 | Gal, scaling_const | both (0.004, 0.007); plain scaling NOT in span (0.79) | c0 0.4987, rest ~ 0 | 0.51 -> 0.52 % |
+| burgers_lin poly | none in basis | nothing (R 221, 200) | | 0.14 % |
+| rd_lin poly | u_scale, galilean_heat, scaling_lin | all 3 (0.000, 0.000, 0.002) | c1 -1.000, rest ~ 0 | 0.22 -> 0.11 % |
+| heat poly | 6 | 5: scaling_heat, u_scale 0.029, u_shift 0.008, sup_x 0.002, galilean_heat 0.002; sup_x2 missed (1.0) | all c ~ 0 | 0.21 -> 0.02 % |
+| rd_exp poly0 | scaling_exp (u-shift) | nothing (R 8.4, 1.36); baseline now fine (nu 0.0999, g_hat ~ Taylor of -e^u) | | 0.11 % |
+| rd_exp MLP0 | scaling_exp | 1 vector, 0.325 from scaling_exp (not the symmetry) | | 0.20 -> 0.25 % |
+- The free constant (poly0) changes nothing on cubic / g0 (c0 learned as 0) and makes burgers_const work, including the
+  DEFORMED scaling (t, t^2 terms) and the rejection of the plain one.
+- heat stopped at "max_passes reached" while still accepting (3 in pass 2): sup_x2 may only be missing because of
+  max_passes 2. A heat candidate that ended exactly on u d/du was rejected (R 209, nu_hat 0.033, drift 86 deg) although
+  u d/du is true; u_scale is in the final span anyway (via other accepted vectors). One candidate was rejected by the
+  paired test only (R 1.044, p 0.017).
+- rd_exp fails with both arms although the baselines are good: the u-shift symmetry needs g(u + a) = e^a g(u) exactly;
+  a degree-5 polynomial or an MLP only approximates e^u on the data range, so the symmetry is only approximate for
+  g_hat (same family of limitation as rd_u5: the loop recovers what g_hat identifies).
+- nu_hat improves in 4 of the accepting chains (heat 10x), unchanged in burgers_const, slightly worse in rd_exp MLP0.
