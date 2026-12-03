@@ -94,3 +94,30 @@ Cubic baseline (N 1000, 0% noise, k 0, poly, seed 0, late hold-out), same machin
   much smaller than the seed spread (c_5: 0.38 seed 0 vs 0.21 seed 1).
 - Decision: keep the clean code; step 8 checks "within seed spread". A bit-exact check is possible with the
   two orders switched in a scratch copy, if ever needed.
+
+## Piece 8 result: reproduction test passed (2026-12-03, ubuntu, `runs/repro_piece8.sh`)
+
+Same 3 chains with both codes, run side by side today (N 1000, noise 1 %, k 0, poly, clean + learn, rule R <= 1.1 without
+drift limit; the paired test is off because the prototype has none). New: `symloop.loop` + `configs/repro_*.json`;
+prototype: tag `prototype-final`, `discovery.sym_loop --prep clean --learn --max-drift 180`, in its own worktree with an
+empty `results/` (everything retrained today).
+
+| chain | decisions (pass.candidate) | accepted | nu err new / proto | final c (new / proto) |
+|---|---|---|---|---|
+| cubic | identical: 1.1 acc, 1.2-1.3 dup after training, 1.4-1.5 R, 2.1-2.2 R | scaling (both) | 0.17 % / 0.14 % | c3 -1.0017 / -1.0034 |
+| g0 | identical: 1.1-1.3 acc, 1.4 dup, 1.5 R, 2.1 R, 2.2 dup, 2.3 R | 3 = Galilean, scaling, projective (both) | 0.14 % / 0.13 % | all ~ 1e-4 (both) |
+| cubic_e01 | identical: 1.1-1.2 R | nothing (both) | 0.39 % / 0.40 % | baseline |
+
+- R of every candidate agrees to ~1 % (e.g. cubic 1.1: 0.951 / 0.951), except candidates that collapse nu_hat -> 0
+  (R ~ 600-1300 in both; rejected either way).
+- Candidate vectors: start vectors 0.01-6 deg apart, accepted final vectors <= 5 deg apart; larger angles only in the
+  collapsed, rejected runs.
+- Baselines: cubic nu_hat 0.10038 / 0.10028, c5 0.332 / 0.339 (seed spread of c5: 0.38 vs 0.21).
+- Same chains with the default rule (paired test on), new code, Mac, cubic: same decisions, scaling accepted, the
+  paired test never disagrees with R here (false candidates p < 1e-20, accepted ones p > 0.9).
+- Logging differences only: the prototype's per-candidate `res` is for the start vector (`res_final` for the trained one),
+  the new `res` is for the trained vector; the prototype result also has `err_g`.
+- Data files: `data/*.npz` (written 2026-12-01) differ from what both the prototype-equivalent and the new `data.py`
+  produce today by <= 6.7e-16 (x, t, exp_id identical). Irrelevant for runs (they read the stored files), but
+  regenerating `data/` changes the data at that level.
+- Decision: the new code reproduces the prototype within run-to-run noise -> `loop` can be merged into `main`.

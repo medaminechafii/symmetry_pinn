@@ -1,15 +1,16 @@
 """Data for the symmetry loop: dense reference solutions and sparse noisy observations.
 
-PDE (Burgers with a source; a = 0 gives reaction-diffusion / heat):
-    u_t = -a u u_x + nu u_xx + g(u),    x in [0, 2pi) periodic,  t in [0, T]
+Each data set (SOURCES) names its equation (symloop/equations), its source term g and its initial condition;
+the solver uses the equation's own F as right-hand side:
+    u_t = F(u, u_x, u_xx; g, nu),    x in [0, 2pi) periodic,  t in [0, T]
 dense solution (spectral in x, RK4 in t) -> N random grid points per experiment + Gaussian noise
--> training / held-out split.
-Reproduces the prototype data exactly (same grid, time step, seeds, order of random draws).
+-> training / held-out split. Same grid, time step, seeds and order of random draws as the prototype.
 
     python -m symloop.data          # all data sets, N 50/200/1000, noise 0/1/3 %
 """
 from pathlib import Path
 import numpy as np
+from symloop.equations import EQUATIONS
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -17,11 +18,14 @@ N_X, L, T = 256, 2*np.pi, 2.0
 NU = 0.1
 SAVE_EVERY = 10
 N_EXP = 3
-SOURCES = {
-    "g0": lambda u: 0*u,
-    "cubic": lambda u: -u**3,
-    "cubic_e01": lambda u: -u**3 + 0.1*u,
-    "cubic_e003": lambda u: -u**3 + 0.03*u,
+SOURCES = {  # data set -> (equation, g, initial condition); the equation's F (equations/) is the solver's right-hand side
+    "g0":           ("burgers",            lambda u: 0*u,            "sin"),
+    "cubic":        ("burgers",            lambda u: -u**3,          "sin"),
+    "cubic_e01":    ("burgers",            lambda u: -u**3 + 0.1*u,  "sin"),
+    "cubic_e003":   ("burgers",            lambda u: -u**3 + 0.03*u, "sin"),
+    "rd_cubic":     ("reaction_diffusion", lambda u: -u**3,          "sin"),
+    "rd_cubic_e01": ("reaction_diffusion", lambda u: -u**3 + 0.1*u,  "sin"),
+    "fisher":       ("reaction_diffusion", lambda u: u*(1 - u),      "positive"),
 }
 SENSORS = {1000:(10,100), 200:(5,40), 50: (5,10)}
 x = np.linspace(0,L,N_X,endpoint=False)
@@ -33,9 +37,9 @@ def d_x(u):
 def d_xx(u):
     return np.fft.ifft(-KX**2 * np.fft.fft(u)).real
 
-def rhs(u,g,nu=NU,a=1.0):
-    """u_t as a function of u: -a u u_x + nu u_xx + g(u)."""
-    return -a * u * d_x(u) + nu * d_xx(u) + g(u)
+def rhs(u, eq, g, nu=NU):
+    """u_t as a function of u: the equation's own F with spectral u_x, u_xx (autonomous: F must not use t)."""
+    return eq.F(x, None, u, d_x(u), d_xx(u), g(u), nu)
 
 def n_steps(nu=NU):
     """Number of RK4 steps: half the RK4 stability limit of the stiffest diffusion mode."""
@@ -43,41 +47,48 @@ def n_steps(nu=NU):
     dt_max = 2.785 / lam
     return int(np.ceil(T/(0.5 * dt_max)))
 
-def rk4_step(u,dt,g,nu,a):
-    k1 = rhs(u,g,nu,a)
-    k2 = rhs(u + 0.5 * dt * k1, g, nu, a)
-    k3 = rhs(u + 0.5 * dt * k2,  g, nu, a)
-    k4 = rhs(u + dt * k3, g, nu, a)
+def rk4_step(u, dt, eq, g, nu):
+    k1 = rhs(u, eq, g, nu)
+    k2 = rhs(u + 0.5 * dt * k1, eq, g, nu)
+    k3 = rhs(u + 0.5 * dt * k2, eq, g, nu)
+    k4 = rhs(u + dt * k3, eq, g, nu)
     return u + dt / 6 * (k1 + k2 * 2 + k3 * 2 + k4)
 
-def solve(u0, g, nu=NU, a=1.0):
+def solve(u0, eq, g, nu=NU):
     """Solve from u0 to T; return the saved times t (n_t,) and solutions U (n_t,N_X)."""
     steps = n_steps(nu)
     dt = T / steps
     u, U = u0.copy(), [u0.copy()]
     for n in range(1, steps + 1):
-        u = rk4_step(u,dt,g,nu,a)
+        u = rk4_step(u,dt,eq,g,nu)
         if n % SAVE_EVERY == 0:
             U.append(u.copy())
     t = np.linspace(0, T, steps + 1)[::SAVE_EVERY]
     return t, np.array(U)
 
-def random_ic(rng):
-    """u0 = sum_{j=1..3} A_j sin(j x + phu_j), A_j ~ U(-0.5,0.5), phi_j ~ U(0, 2pi)."""
+def random_ic(rng, kind="sin"):
+    """sin: u0 = s = sum_{j=1..3} A_j sin(j x + phi_j), A_j ~ U(-0.5, 0.5), phi_j ~ U(0, 2pi)   (|u0| <= 1.5)
+    positive: u0 = 0.5 + s / 3, in [0, 1]  (Fisher-KPP blows up for u < 0). Same random draws for both kinds."""
     A = rng.uniform(-0.5, 0.5, size=3)
     phi = rng.uniform(0, 2 * np.pi, size=3)
-    return sum(A[j] * np.sin((j + 1) * x + phi[j]) for j in range(3))
+    s = sum(A[j] * np.sin((j + 1) * x + phi[j]) for j in range(3))
+    if kind == "sin":
+        return s
+    if kind == "positive":
+        return 0.5 + s / 3
+    raise ValueError(f"unknown initial condition {kind!r}")
 
-def make_dense(name, nu=NU, a=1.0):
-    """All N_EXP experiments of one data set: t(n_t,), U (N_EXP, n_t,N_X)."""
-    g = SOURCES[name]
+def make_dense(name, nu=NU):
+    """All N_EXP experiments of one data set: t (n_t,), U (N_EXP, n_t, N_X)."""
+    eq_name, g, ic = SOURCES[name]
+    eq = EQUATIONS[eq_name]()
     U = []
     for i in range(N_EXP):
-        u0 = random_ic(np.random.default_rng(i))
-        #experiment i: always the same initial condition
-        t, Ui = solve(u0, g, nu, a)
+        u0 = random_ic(np.random.default_rng(i), ic)      # experiment i: always the same draws
+        t, Ui = solve(u0, eq, g, nu)
         U.append(Ui)
     return t, np.array(U)
+
 def sample(t, Uk, n_obs, sigma, rng):
     """n_obs different grid points of one experiment Uk (n_t, N_X), plus noise of std sigma * std(Uk)."""
     n_t, n_x = Uk.shape

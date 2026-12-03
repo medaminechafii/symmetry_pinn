@@ -111,6 +111,7 @@ def train(cfg,xo,to,uo,verbose=False):
 
 def run(cfg, experiment="default", verbose=True):
     """Train (unless already done) and save to results/<experiment>/<run_id>/. Returns the metrics."""
+    assert D.SOURCES[cfg.source][0] == cfg.equation, f"data set {cfg.source!r} is {D.SOURCES[cfg.source][0]!r}, not {cfg.equation!r}"
     folder = RESULTS / experiment / run_id(cfg)
     if (folder / "metrics.json").exists():
         return json.loads((folder / "metrics.json").read_text())

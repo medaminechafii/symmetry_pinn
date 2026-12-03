@@ -1,3 +1,3 @@
 from symloop.equations.burgers import Burgers
-
-EQUATIONS = {"burgers": Burgers}
+from symloop.equations.reaction_diffusion import ReactionDiffusion
+EQUATIONS = {"burgers": Burgers, "reaction_diffusion": ReactionDiffusion}
