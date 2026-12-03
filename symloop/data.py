@@ -30,6 +30,10 @@ SOURCES = {  # data set -> (equation, g, initial condition); the equation's F (e
     "rd_u5":        ("reaction_diffusion", lambda u: -u**5,          "sin"),
     "rd_exp":       ("reaction_diffusion", lambda u: -np.exp(u),     "sin"),
     "burgers_u2":   ("burgers",            lambda u: -u**2,          "positive"),
+    "burgers_const":("burgers",            lambda u: 0*u + 0.5,      "sin"),       # g(0) != 0: arms poly0 / MLP0
+    "burgers_lin":  ("burgers",            lambda u: -u,             "sin"),
+    "rd_lin":       ("reaction_diffusion", lambda u: -u,             "sin"),
+    "heat":         ("reaction_diffusion", lambda u: 0*u,            "sin"),
 }
 SENSORS = {1000:(10,100), 200:(5,40), 50: (5,10)}
 x = np.linspace(0,L,N_X,endpoint=False)

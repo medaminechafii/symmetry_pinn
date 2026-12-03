@@ -1,0 +1,1 @@
+{"base": {"equation": "reaction_diffusion", "source": "rd_exp", "n_obs": 1000, "sig_pct": 1, "k": 0, "arm": "MLP0"}}

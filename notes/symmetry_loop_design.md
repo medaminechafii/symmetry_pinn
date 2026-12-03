@@ -415,3 +415,45 @@ time steps ~ 1010 points (3.19 % of the solution), noise up to 10 %. So:
 - PINN-SR comparison (proposal, choices still open: when, which variants, extra g data set): in their regime,
   N 1000 (+ 200), add noise 10 %, scattered points and a sensor layout at the same N; N 50 at most at one noise
   level, to see whether PINN-SR breaks there too.
+
+## 16. Reaction-diffusion and other g: pilot (rewrite `symloop/`, ubuntu, 2026-12-03)
+Equations and data: `symloop/equations/reaction_diffusion.py` (u_t = nu u_xx + g(u)) next to Burgers; `data.py` SOURCES =
+(equation, g, initial condition); "positive" IC u0 = 0.5 + s/3 in [0, 1] for g that blow up for u < 0 (Fisher, -u^2).
+Choice of g (user + me, 2026-12-03): exact symmetries in the 30-field basis computed with basis.py for 10 g in both
+equations. Burgers: only g = 0 (5), -u^3 (3) and a constant g (4, scaling deformed by t, t^2 terms) have more than the
+translations; -u, -u^2, -u^5, u - u^2, u - u^3, e^u: translations only (for g = -u the extra symmetries contain e^-t,
+outside the polynomial basis). RD: g = -u^n has x d/dx + 2t d/dt - 2/(n-1) u d/du (the u-weight is fixed ONLY by g);
+g = +-e^u has x d/dx + 2t d/dt - 2 d/du (a shift in u); Fisher, Allen-Cahn: translations only; heat / constant g: 8.
+
+Pilot (runs/pilot9.sh, configs/pilot9_*.json): N 1000, noise 1 %, k 0, default rule (R <= 1.1 AND paired test, no drift
+limit, clean + learn), one chain each.
+| chain | expected | result | distance of the accepted vector to the named generators |
+|---|---|---|---|
+| rd_cubic poly | scaling, weight -1 | accepted (R 1.005, p 0.40); c3 -1.149 -> -0.98 | -1: 0.000, -1/2: 0.066, -2: 0.128 |
+| rd_u2 poly | weight -2 | accepted (R 0.988, p 0.59); c2 -0.73 -> -0.93, c3 c4 still ~ +-0.2 | -2: 0.028, -1: 0.281 |
+| rd_u5 poly | weight -1/2 | accepted the WEIGHT -1 generator (R 0.974, p 0.64); g_hat -> -0.28 u^3 | -1: 0.000, -1/2: 0.033 |
+| rd_exp poly / MLP | u-shift | baselines unusable (nu err 179 % / 16 %), nothing accepted | invalid test (below) |
+| rd_cubic_e01 | nothing | scaling proposed first, rejected (R 7.6, p 4e-34) | |
+| fisher | nothing | 2 rejected (R 17.6, 143) | |
+| burgers_u2 | nothing | 2 rejected (R 162, 190) | |
+- Controls: 3/3 correct. Weights -1 and -2 found.
+- rd_u5 (limitation, not a bug): |u| < 0.8, so u^5 is small; the baseline g_hat is already mostly cubic (c3 -0.39,
+  c5 0.18); the SVD proposes the scaling that fits it (weight -1, drift 1 deg), training makes g_hat cubic and the
+  held-out error does not object (R 0.974, paired p 0.64). In scaled coordinates the weight -1 and -1/2 generators are
+  only 0.033 apart (below the duplicate threshold 0.05). The loop recovers a symmetry only as precisely as the data
+  identify g. `true_found` (threshold 0.1) reports scaling_u5 = True: too coarse when named generators are close ->
+  analysis should report the NEAREST named generator.
+- rd_exp is an invalid test (my error when proposing it): both g models have g_hat(0) = 0 exactly (PolyG has no
+  constant, MLPG = net(u) - net(0)), but -e^u has g(0) = -1. 1 - e^u has g(0) = 0 but breaks the u-shift symmetry.
+- nu_hat got slightly worse in the accepted RD chains (rd_cubic 0.03 -> 0.37 %, rd_u2 0.17 -> 0.78 %, rd_u5 0.64 -> 1.1 %)
+  while g_hat moved toward the truth; in Burgers nu_hat always improved. Possibly related to 15.6 (nu detach).
+- Single chains: a pilot, not rates.
+Open (not decided): drop e^u, or add a g_hat arm with a constant term (model change; check its effect on the Burgers
+g0 symmetries first); nearest-generator evaluation in analysis/; extend RD to k 0-2 and noise 0/1/3 % like the Burgers
+tiers; later candidates: Burgers with constant g (deformed scaling), linear g (symmetries outside the basis), heat.
+Decided (user, 2026-12-03): add g_hat arms with a free constant, "poly0" (c0..c5) and "MLP0" (net(u), no - net(0));
+"poly" / "MLP" unchanged (same weights, same outputs). New data sets: burgers_const (g = 0.5; Galilean + scaling deformed
+by t, t^2 terms), burgers_lin (g = -u; only translations in the basis), rd_lin (g = -u; u d/du, heat Galilean,
+x d/dx + 2t d/dt - 2t u d/du), heat (g = 0; 8 in the basis). All TRUE tables checked against the exact null space.
+Linear g decays fast (std of u 0.038 at t = 1.5): weak held-out signal. Pilot 10: runs/pilot10.sh (8 chains, incl. rd_exp
+with poly0 / MLP0 and cubic, g0 with poly0 as a sanity check of the new arm).
