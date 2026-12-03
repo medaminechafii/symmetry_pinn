@@ -229,3 +229,189 @@ Saving: every training is saved (network, g_hat, nu_hat, split, generators), eve
 Development runs: 1 seed per candidate; final evaluation: candidates best of 2 seeds (section 8.1).
 Deferred: false symmetry after a true one (cubic scaling+Galilean / scaling+projective) now mainly tests the combined
 check of step d.
+
+## 10. Implementation (2026-11-27, branch loop-prototype)
+- discovery/sym_loop.py: one chain (name, N, sigma, k). Trainings via pinn.pinn_oracle (subprocess; existing runs are
+  skipped and read back, so the pilot baselines are reused). Column scales fixed from B for the whole chain.
+  Candidates: SVD of M's normalised columns restricted to the orthogonal complement of {d/dx, d/dt, accepted}
+  (exact projection instead of "drop the 2 smallest"). If only one symmetry is accepted in total, its own run is the
+  combined model (no duplicate training). Log: results/oracle/loop/<chain>.jsonl.
+- run_loop.sh: 24 chains (cubic, g0, cubic_e01, cubic_e003 x sigma 1, 0 x k 0-2), poly, defaults of section 9.
+- experiments/loop_summary.py: per chain R and decision of every candidate, combined checks, final nu error / c,
+  res of the true generators to the accepted span.
+Smoke tests (Mac, 50 Adam steps, not results): all paths run (baseline, SVD, accept, reject, combined, pass 2, stop).
+One observation to watch in the real runs: in a 50-step cubic noise-free test the first candidate was within
+res 0.02 of scaling but gave R = 3.3 (rejected). Likely the under-trained models, but an inexact candidate enforced
+with mu = 1 could also be rejected in the real runs (risk in section 6; cleaning 2.3 would be the fix).
+
+## 11. First loop results and the cleaning test (2026-11-27)
+Ubuntu run (uncleaned, partial): cubic candidate 1 is close to scaling (res 0.04-0.13; 0.40 once) but REJECTED in 5 of 6
+chains (R 4.3-19 noise-free, 1.7-4.3 at 1%; one accepted at 1.04). Exact scaling in the pilot: 0.05-0.15 / ~0.95.
+Wrong candidates (res ~1) correctly rejected (R 1.2-5515). g0: candidate 1 is a mixture of true symmetries (span3
+0.004-0.08), accepted in all 5 finished first steps (R 0.39-1.005).
+Data-free cleaning check (discovery/clean_check.py, thr 0.1): cubic candidate 1 -> exactly xi:x, tau:t, phi:u kept,
+res 0.009-0.018 (raw 0.035-0.133) in 5 of 6 chains; kept ratios 0.49-0.50 : 1 : -0.51..-0.53 (exact 0.5 : 1 : -0.5).
+Training test on the Mac (--clean 0.1, cubic k0, pass 1; Mac retrains its own baselines, so not identical to ubuntu):
+| | res raw -> cleaned | R cleaned (ubuntu raw R) | c of the candidate run |
+| noise-free | 0.065 -> 0.008 | 2.37 (19.4) | c3 -1.011, c5 0.066 |
+| 1% | 0.127 -> 0.017 | 2.15 (1.72), R_clean 27 | c3 -0.876, c5 0.108 |
+Still rejected. Cleaning removes the extra components but not the ~4% error in phi:u. For u_t + u u_x = nu u_xx + g a
+generator a x d/dx + b t d/dt + c u d/du can only be a symmetry if b = 2a and c = -a (u_t, u u_x, nu u_xx must scale
+alike); with c = -1.04 a no g works, so the loss still bends g_hat (c5 not cleared, c3 off at 1%).
+
+### 11.1 Full ubuntu run (24 chains, uncleaned, 2026-11-27)
+Accepted per chain (k = 0, 1, 2):
+| data | expected | noise-free | 1% |
+|---|---|---|---|
+| cubic | 1 (scaling) | 0, 0, 0 | 0, 0, 1 |
+| g0 | up to 3 | 1, 1, 1 (mixture of Gal./proj.; scaling cand. rejected R 27-30) | 2, 3, 3 (k1, k2: all three, res 0.02-0.07) |
+| eps 0.1 | 0 | 0, 0, 0 | 0, 0, 0 |
+| eps 0.03 | 0 (probably 1) | 0, 0, 0 | 0, 0, 1 |
+Scaling-like candidate 1, noise-free (res to scaling -> R):
+  cubic (TRUE):    0.08 -> 19.4,  0.04 -> 7.0,  0.05 -> 4.3
+  eps 0.03 (false): 0.11 -> 25.3, 0.04 -> 3.6,  0.17 -> 21.3
+  eps 0.1 (false):  0.23 -> 77.3, 0.12 -> 12.7, 0.25 -> 44.4
+-> R grows with the candidate's distance from scaling, whether scaling is true or not. A higher noise-free threshold
+cannot separate them: cubic true up to 19.4, eps 0.1 false from 12.7. At this candidate accuracy (4-15 deg) the test
+cannot tell "true but inexact" from "false but near".
+eps 0.1: correctly 0 accepted everywhere (but cubic also mostly 0, so not yet evidence of discrimination).
+g0 at 1% works best: true candidates R 0.99-1.09, wrong ones 1.9-20.
+Next proposed: trainable candidate coefficients (option b): with the support fixed to the cleaned components, the
+PDE terms alone force exact ratios (b = 2a, c = -a for scaling), so a true candidate should become exact (R -> pilot
+0.05-0.15), while for eps 0.1 the source term cannot follow (R should stay high).
+
+## 12. Learnable candidate coefficients + drift limit (Mac test, 2026-11-26/27, noise-free, one data draw each)
+Code: pinn.sym_general.LearnableGen (non-zero components of the cleaned/sparsified candidate trained with the model,
+renormalised every step); sym_loop --prep clean|sparse --learn --max-drift 10 (reject if the trained vector moved
+> 10 deg: it was replaced, not corrected) + duplicate check after training. Chains run before the drift rule was
+added were re-evaluated with it from their logs.
+| chain | accepted (new rules) | what |
+|---|---|---|
+| cubic k0, clean | 1 | exact scaling (res 0.000, drift 0.5 deg, R 0.042; was R 19.4 without learning) |
+| cubic k0, sparse | 0 | rotation put a wrong vector first; scaling only reached by a 41 deg drift (rejected) |
+| eps 0.1 k1, clean | 0 | candidate trained to EXACT scaling (drift 1.7 deg) -> R 2325 (was 12.7) |
+| eps 0.1 k1, sparse | 0 | R 49268 / 2057 |
+| g0 k0, clean | 2 | a Gal./proj. mixture + exact scaling; final g_hat = 0, nu err 0.005% (base 0.136%) |
+| g0 k0, sparse | 3 | exact scaling, exact Galilean, exact projective (res 0.000 each; drift 2.5, 9.4, 0.0 deg); final g_hat = 0, nu err 0.002% |
+Key point: refining the candidate removes the overlap between "true but inexact" and "false but near": the true
+candidate becomes exact and fits (R 0.04), the false one becomes exact scaling and cannot fit the +0.1u term (R 2325).
+Drift: good corrections 0.0-9.4 deg, replacements 12-90 deg; the 10 deg limit is a choice (9.4 and 12.5 are close).
+Clean is better for cubic, sparse for g0 (mixtures). Open: noise (1%), all draws, choice/union of clean and sparse.
+
+## 13. Full run, tier 1 (ubuntu, 2026-11-26/27): poly, N 1000, noise 0 and 1%, k 0-2, learnable coefficients, drift 10 deg
+(python -m experiments.loop_eval --arm poly --N 1000; 48 chains, no crashes)
+| noise | prep | cubic acc (exp 1) | g0 acc (exp 3), all found | eps 0.1 false acc | eps 0.03 acc | err_g cubic | err_g g0 | nu err % cubic / g0 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | clean | 1,1,1 | 3,3,2 (2/3) | 0/3 | 0,0,0 | 0.0228 -> 0.0024 | 0.0214 -> 0.0000 | 0.023->0.028 / 0.148->0.007 |
+| 0 | sparse | 0,1,1 | 3,0,3 (2/3) | 0/3 | 0,0,0 | 0.0228 -> 0.0042 | 0.0214 -> 0.0000 | 0.023->0.025 / 0.148->0.026 |
+| 1 | clean | 1,0,1 | 3,2,3 (2/3) | 0/3 | 0,0,0 | 0.0325 -> 0.0054 | 0.0201 -> 0.0001 | 0.423->0.243 / 0.361->0.126 |
+| 1 | sparse | 0,0,1 | 3,3,2 (2/3) | 0/3 | 0,0,0 | 0.0325 -> 0.0325 | 0.0201 -> 0.0000 | 0.423->0.283 / 0.361->0.103 |
+- No false acceptance in any of the 24 eps chains (eps 0.1 AND eps 0.03: the old SVD-gap test could not resolve 0.03).
+- Clean + learn: cubic scaling found in 5/6 draws; g0 complete in 4/6 (the others 2 of 3). err_g 6-10x smaller
+  for cubic, g0 g_hat -> 0; nu error smaller except cubic noise-free (already 0.02%).
+- Sparse is not better overall (cubic worse; g0 k1 noise-free 0 accepted). Clean + learn is the default from here.
+- To inspect: the misses (cubic s1 k1 clean, g0 s0 k2 clean, g0 s0 k1 sparse).
+
+## 14. Future experiments (user, 2026-11-27): other PDEs
+Planned for later (not started): (1) reaction-diffusion u_t = nu u_xx + g(u): g = -u^3 (scaling x d/dx + 2t d/dt - u d/du,
+fixed only by g, no u u_x term -> tests co-adaptation of learnable coefficients and g_hat), eps control g = -u^3 + 0.1u,
+optional heat equation g = 0 (many symmetries); (2) Fisher-KPP u_t = nu u_xx + u(1 - u): only d/dx, d/dt -> pure
+false-positive test (loop should accept nothing). Needs: solver without u u_x, new criterion columns, PINN residual
+form, true symmetries for evaluation. Run small tests on the Mac.
+
+## 15. Full evaluation N 1000 + N 200, drift limit, paired test (2026-11-27 .. 29)
+Runs: run_full.sh tiers 1-4 on ubuntu (poly + MLP, N 1000 and 200, noise 0/1/3 %, k 0-2, clean and sparse, learnable
+coefficients, drift limit 10 deg: 288 chains, no crashes); run_nodrift.sh on the 14-core desktop (clean, N 1000,
+noise 0/1/3, --max-drift 180 = off: 72 chains, baselines retrained there -> compare counts, not exact errors).
+Tier 5 (N 50): 15.7. Report: notes/report/acceptance_report.pdf (make_acceptance_report.py).
+
+### 15.1 Results with the logged rule (clean + learn, final model; tables: experiments.loop_eval)
+| N | arm | cubic found | g0 all 3 found | eps 0.1 false | eps 0.03 false |
+|---|---|---|---|---|---|
+| 1000 | poly | 8/9 | 7/9 | 0/9 | 2/9 (all noise 3) |
+| 1000 | MLP | 6/9 | 9/9 | 0/9 | 1/9 (noise 3) |
+| 200 | poly | 7/9 | 6/9 | 0/9 | 1/9 (noise 3) + 1 spurious non-scaling vector |
+| 200 | MLP | 3/9 | 9/9 | 0/9 | 2/9 (noise 3) |
+- eps 0.1 never accepted (0/72 chains, both preps). eps 0.03 only at noise 3 %.
+- err_g: g0 -> ~1e-4 everywhere (N 200 noise 3: 0.145 -> 0.0001); cubic poly N 1000 0.023 -> 0.002 (noise 0),
+  0.068 -> 0.022 (noise 3). Pass 2 often completes g0 (e.g. poly N 200 noise 0: 1/3 after pass 1 -> 3/3).
+- Clean vs sparse: cubic 14/18 vs 6/18 (N 1000), 10/18 vs 4/18 (N 200); g0 equal. Sparse is never better -> dropped
+  (report it as "LieNLSD-style sparsification, tested, no gain here").
+
+### 15.2 Drift limit
+- Offline (experiments.reeval_drift, pass 1 only, lower bounds): every clean miss is a drift rejection.
+- Real runs without the limit (desktop, N 1000, clean): cubic 18/18, g0 18/18, eps 0.1 0/18, eps 0.03 4/18 (noise 3)
+  vs the 10 deg limit 14/18, 16/18, 0/18, 3/18. The limit's only useful effect (blocking some eps 0.03 at noise 3)
+  is taken over by the paired test (15.4).
+
+### 15.3 Failure found: R <= 1.1 is too lenient at high noise
+Chain cubic_e003_N200_s3_k0_poly (clean and sparse): pass 1 accepts scaling (R 1.067), pass 2 a Galilean/projective
+mixture (R 1.100) -> together they force g_hat ~ 0 (c3 -0.94 -> -0.006), nu err 1.2 % -> 6.9 %, R_clean 3.0.
+Reason: E = sigma^2 + model error; when the noise term dominates, R = E_v/E_B -> 1 for every model. In addition the
+held-out window t > 1.5 has little signal (u has decayed, u^3 small).
+Not adopted: a denoising step (the PINN already is the smoother; smoothing biases nu and g; mixes held-out and training
+points; adds no information) and R' = (E_v - s^2)/(E_B - s^2) (needs the noise level; unstable when E_B ~ s^2).
+
+### 15.4 Paired test on the held-out points (experiments.reeval_paired, offline, candidate level)
+d_i = (u_v - u_obs)^2 - (u_B - u_obs)^2 at each held-out point; the noise variance cancels in mean(d).
+One-sided t-test t = mean(d) / (std(d)/sqrt(n)), reject if p < 0.05; block bootstrap (8 x-blocks) as a check.
+| data | true candidates lost (t / boot) | false candidates caught (t / boot) | false ACCEPTED caught (t) |
+|---|---|---|---|
+| N 1000, 10 deg (ubuntu) | 0/205 / 0 | 12/12 / 10 | 5/5 |
+| N 1000, no drift limit (desktop) | 1/102 / 1 | 8/8 / 6 | 4/4 |
+| N 200, 10 deg (ubuntu) | 8/199 / 5 | 0/15 / 0 | 0/8 |
+- N 1000: catches every false acceptance and loses (almost) no true symmetry -> the eps 0.03 acceptances at noise 3 %
+  are NOT a detection limit there; R alone was not sharp enough.
+- N 200, noise 3: catches nothing; 3 false candidates even have R < 1. With ~52 late-time held-out points per draw the
+  information is not in the data -> the next lever is the held-out split, not the test.
+- Held-out size per draw ~26 % of N: ~260 (N 1000), ~52 (N 200), ~13 (N 50).
+
+### 15.5 Proposed acceptance rule (to confirm in real runs, in the rewrite)
+accept v  <=>  R <= 1.1  AND  paired one-sided t-test p >= 0.05  AND  not a duplicate;  no drift limit; clean + learn.
+alpha 0.05 is the standard value, fixed before seeing results. Post-hoc and candidate-level so far: the loop path
+changes with the rule, so final numbers need real runs (rewrite: loop.py with rules as options).
+
+### 15.6 Open
+- nu gets worse while g improves at high noise / small N (e.g. cubic N 1000 noise 3 MLP 0.39 -> 0.99 %, N 200 noise 3
+  0.84 -> 1.03 %). Hypothesis: the true symmetries hold for every nu, so L_sym carries no information on nu; its
+  gradient on nu_hat only compensates errors of the network's derivatives (bias). Check planned (no training): noise
+  floor from the 2 baseline seeds, per-draw sign, nu minimising L_sym alone. Possible fix: detach nu_hat in L_sym.
+- Held-out split pilot (rewrite): time window t > 1.5 vs one whole held-out experiment (33 %, includes the large early
+  amplitudes) vs random points, on N 200/50, noise 3, cubic and eps 0.03.
+- Tier 5 (N 50): done, see 15.7.
+
+### 15.7 Tier 5, N 50 (ubuntu, 144 chains, logged rule, 2026-11-30): the held-out test stops working
+Held-out points per draw: 9-15.
+| data | clean poly (noise 0/1/3) | clean MLP (noise 0/1/3) |
+|---|---|---|
+| cubic found | 1/3, 3/3, 1/3 | 1/3, 2/3, 1/3 |
+| g0 all 3 found | 2/3, 0/3, 2/3 | 0/3, 2/3, 2/3 |
+| eps 0.1 false | 0, 0, 1/3 | 0, 0, 2/3 |
+| eps 0.03 false | 0, 1/3, 2/3 | 0, 0, 1/3 |
+- First false acceptances on eps 0.1 (0/72 at N 1000 + 200). Noise 0: no false acceptance anywhere.
+- Cubic also gets false extra vectors next to scaling. Cubic noise 3 MLP clean: err_g 0.44 -> 0.996, nu 8.3 -> 20 %
+  (same mechanism as 15.3: a Galilean/projective mixture forces g_hat ~ 0).
+- g0 still gains: err_g 0.34 -> 0.001 at noise 3 (poly and MLP), nu 0.59 -> 0.17 % (poly noise 0).
+- Paired test (reeval_paired --N 50): 169 true candidates with R <= 1.1, 0 lost; 110 false, 0 caught; 32 false
+  acceptances in the logs, 0 caught. Almost all false candidates have R < 1 and t < 0 (e.g. eps 0.1 noise 3 k0 poly:
+  R 0.733, t -4.49): they predict the held-out points BETTER than the baseline. Cubic noise 3 k2 MLP: true and
+  false candidates all R ~ 0.3.
+- Without the drift limit (reeval_drift, pass 1): more true symmetries (cubic noise 3: 3/3) but eps false
+  acceptances 2/3-3/3 in most noise-3 cells. The limit only helped by blocking candidates in general.
+Interpretation (bias-variance): with 50 points the baseline overfits; any constraint on g_hat lowers its variance,
+including a false one, and that gain is larger than the bias the false constraint adds. R < 1 then means "this
+constraint regularises", not "this constraint is true". No threshold on R and no paired test against the same
+unregularised baseline can fix this. Probably the same effect, weaker, behind the false R < 1 candidates at N 200.
+Possible checks (not approved, not urgent): placebo control (random generator vector instead of the SVD proposal:
+does it also reach R ~ 0.7?); a baseline regularised as strongly (weight decay) as reference; agreement of the
+accepted vectors across draws k0-k2 (offline).
+
+### 15.8 Scope decision (user, 2026-11-30)
+"Sparse" in the literature means sparse relative to the full grid: PINN-SR's Burgers test uses 10 sensors x 101
+time steps ~ 1010 points (3.19 % of the solution), noise up to 10 %. So:
+- Main regime of the thesis: N 1000 (comparable to the literature), N 200 as the "scarcer than usual" point.
+- N 50 = a short "limits of the method" section (15.7, with the bias-variance explanation). No more tuning of the
+  rule for N 50; the placebo control may be run later only to explain the limit.
+- PINN-SR comparison (proposal, choices still open: when, which variants, extra g data set): in their regime,
+  N 1000 (+ 200), add noise 10 %, scattered points and a sensor layout at the same N; N 50 at most at one noise
+  level, to see whether PINN-SR breaks there too.
