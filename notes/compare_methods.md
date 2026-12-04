@@ -79,3 +79,28 @@ found span.
 - On our sparse noisy data it fails, even with physics-informed derivatives (no gap, scaling not in the span): the
   unsubstituted criterion uses u_t and u_tx of a fitted network directly.
 - LADMAP: matches their verbatim code to 1e-7 but does not converge on a toy problem and barely sparsifies.
+
+## Known-operator variants (2026-12-04; user's commits 9d5738b, 2d3555e, 65e213a)
+Cubic, N 1000, noise 1 %, k 0, seed 0 (ubuntu, logs/compare_test/deepymod_ko.log; runtime not recorded).
+Both variants get our knowledge: known part of eq.F moved to the left (target u_t + u u_x), library = degree-5 polynomial
+for g (as our poly arm) + u_xx (nu, always kept).
+| method | rhs_err | g_err | nu err | g_hat found (true -u^3) |
+|---|---|---|---|---|
+| our loop / oracle | 0.0016 | 8e-5 | 0.17 % | -1.002 u^3 |
+| our poly baseline (no sparsity) | 0.006 | 1.3e-3 | 0.38 % | -1.12 u^3 + 0.33 u^5 + ... |
+| PINN-SR, known backbone | 0.077 | 0.018 | 3.6 % | -1.53 u^3 - 0.62 u^4 (nu 0.0964) |
+| DeePyMoD, known operator (p = 5) | 0.105 | 0.023 | 3.2 % | -0.28 u^2 - 1.49 u^3 (nu 0.0968) |
+| DeePyMoD, whole RHS unknown (Mac, p = 3) | 0.33 | 0.075 | 15 % | 6 terms, u^3 -3.0, u u_x -0.39 |
+| DeePyMoD, known operator (Mac, p = 3, before 65e213a) | 0.135 | 0.025 | 8.8 % | 5 terms, u^3 -0.47 |
+| UPINN, 50000 Adam steps | 0.083 | 0.019 | 5.3 % | SINDy: 6 terms |
+- With the same knowledge, both library methods are ~50x worse than the loop and ~15x worse than our plain baseline.
+- Same error in both: u^3 about 1.5x too large, compensated by a spurious even term (u^2 or u^4); on |u| < 0.8 such
+  combinations fit about as well as -u^3. The sparse selection picks one and refits it; the plain baseline keeps all
+  coefficients free and stays closer; the scaling symmetry removes the ambiguity (forces g_hat to be exactly cubic).
+- Deviations from the published methods (must be named in every reported row):
+  - PINN-SR default ADO Adam: lr 1e-4, betas (0.9, 0.999) instead of their lr 1e-3, (0.99, 0.9) (motivated by the
+    c10k diagnostic: the network degraded in that Adam phase); zero-norm STRidge columns guarded. Their settings remain
+    available via ado_lr / ado_betas.
+  - DeePyMoD (65e213a, applies also with known_op off): library recomputed after the checkpoint reload; convergence only
+    checked after the first mask update; convergence counter reset when the mask changes. Not yet documented in the
+    docstring; proposal: one option (default = their exact logic).
