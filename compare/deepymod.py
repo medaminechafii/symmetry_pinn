@@ -16,9 +16,11 @@ Differences (ours): polynomial order 3 instead of 2 (our sources need u^3); floa
 training observations, split 80/20 into DeePyMoD's train / test sets; checkpoints kept in memory instead of on disk.
 Option known_op (ours, not in their code): the same knowledge as our method. The known part of the operator
 (the equation's F with g = 0 and nu = 0, e.g. -u u_x for Burgers) is moved to the left: target u_t - N_K[u];
-library [1, u, ..., u^p, u_xx] (g and nu only). Default False = their method (whole right-hand side unknown).
+library [1, u, ..., u^p, u_xx] (default p = 5 to match PolyG and pinn_sr --known-backbone; u_xx pinned active in mask;
+2nd-order autograd only). Default False = their method (whole right-hand side unknown, p = 3).
 
     python -m compare.deepymod --source cubic --sig 1 --k 0 --seed 0 --experiment compare
+    python -m compare.deepymod --source cubic --known-op --experiment compare
 """
 import argparse
 import copy
@@ -47,7 +49,7 @@ class DConfig:
     seed: int = 0
     known_op: bool = False           # True: the known-operator variant (see the module docstring)
     hidden: tuple = (30, 30, 30, 30)
-    poly_order: int = 3
+    poly_order: int = None           # None -> 5 if known_op else 3
     diff_order: int = 3
     split: float = 0.8
     write_iter: int = 25
@@ -59,10 +61,15 @@ class DConfig:
     conv_delta: float = 1e-3
     max_iter: int = 100000
 
+    def __post_init__(self):
+        if self.poly_order is None:
+            self.poly_order = 5 if self.known_op else 3
+
 
 def run_id(cfg):
     h = hashlib.sha1(json.dumps(asdict(cfg), sort_keys=True).encode()).hexdigest()[:8]
-    return f"deepymod_{cfg.source}_N{cfg.n_obs}_s{cfg.sig_pct}_k{cfg.k}_seed{cfg.seed}_{h}"
+    tag = "_ko" if cfg.known_op else ""
+    return f"deepymod{tag}_{cfg.source}_N{cfg.n_obs}_s{cfg.sig_pct}_k{cfg.k}_seed{cfg.seed}_{h}"
 
 
 def names(cfg):
@@ -86,12 +93,13 @@ def make_net(hidden):
 def library(net, X, poly_order, diff_order, known=None):
     """Their library_deriv / library_poly / Library1D: u_hat, u_t and Theta at the points X = (t, x).
     known (an Equation): the known-operator variant, target u_t - F(g = 0, nu = 0), library [1, u, ..., u^p, u_xx]."""
+    d_ord = 2 if known is not None else diff_order
     X = X.clone().detach().requires_grad_(True)
     u = net(X)
     dy = torch.autograd.grad(u.sum(), X, create_graph=True)[0]
     u_t = dy[:, 0:1]
     du = [torch.ones_like(u_t), dy[:, 1:2]]
-    for _ in range(diff_order - 1):
+    for _ in range(d_ord - 1):
         du.append(torch.autograd.grad(du[-1].sum(), X, create_graph=True)[0][:, 1:2])
     du = torch.cat(du, dim=1)
     poly = torch.cat([u ** p for p in range(poly_order + 1)], dim=1)
@@ -104,18 +112,25 @@ def library(net, X, poly_order, diff_order, known=None):
 
 def least_squares(theta, u_t, mask):
     """Their LeastSquares constraint: QR solution on the active columns, zeros elsewhere (keeps the gradient)."""
+    if not mask.any():
+        return torch.zeros(theta.shape[1], 1, dtype=theta.dtype)
     Q, R = torch.linalg.qr(theta[:, mask])
-    coeff = torch.inverse(R) @ Q.T @ u_t
+    coeff = torch.linalg.solve_triangular(R, Q.T @ u_t, upper=True)
     return torch.zeros(theta.shape[1], 1, dtype=theta.dtype).masked_scatter(mask[:, None], coeff)
 
 
-def threshold_mask(theta, u_t, threshold):
+def threshold_mask(theta, u_t, threshold, keep_idx=()):
     """Their Estimator.forward + Threshold: LassoCV(cv=5) on the normalised library, |c| < threshold -> 0."""
-    X = (theta / torch.norm(theta, dim=0, keepdim=True)).detach().numpy()
-    y = (u_t / torch.norm(u_t)).detach().numpy().ravel()
+    col_norms = torch.norm(theta, dim=0, keepdim=True)
+    u_norm = torch.norm(u_t)
+    X = torch.where(col_norms > 0, theta / col_norms.clamp_min(1e-12), torch.zeros_like(theta)).detach().numpy()
+    y = (u_t / u_norm.clamp_min(1e-12)).detach().numpy().ravel() if u_norm > 0 else np.zeros(len(u_t))
     c = LassoCV(cv=5, fit_intercept=False).fit(X, y).coef_
     c[np.abs(c) < threshold] = 0.0
-    return torch.as_tensor(c != 0.0)
+    mask = torch.as_tensor(c != 0.0, dtype=torch.bool)
+    for idx in keep_idx:
+        mask[idx] = True
+    return mask
 
 
 class TrainTestPeriodic:
@@ -151,6 +166,9 @@ class Convergence:
     def __init__(self, patience, delta):
         self.patience, self.delta, self.start_iteration, self.start_l1 = patience, delta, None, None
 
+    def reset(self):
+        self.start_iteration, self.start_l1 = None, None
+
     def __call__(self, iteration, l1):
         if self.start_l1 is None:
             self.start_l1, self.start_iteration = l1, iteration
@@ -171,6 +189,7 @@ def train(cfg, X, y):
     n_tr = int(cfg.split * len(X))
     Xtr, ytr, Xte, yte = X[perm[:n_tr]], y[perm[:n_tr]], X[perm[n_tr:]], y[perm[n_tr:]]
     n_terms = len(names(cfg))
+    keep_idx = (n_terms - 1,) if cfg.known_op else ()        # keep u_xx (nu) active in known_op
     mask = torch.ones(n_terms, dtype=torch.bool)
     opt = torch.optim.Adam(net.parameters(), lr=1e-3, betas=(0.99, 0.99), amsgrad=True)
     sched = TrainTestPeriodic(cfg.periodicity, cfg.patience, cfg.delta)
@@ -187,11 +206,18 @@ def train(cfg, X, y):
             with torch.no_grad():
                 mse_test = torch.mean((net(Xte) - yte) ** 2).item()
             if sched(it, mse_test, net, opt):
-                mask = threshold_mask(theta, u_t, cfg.threshold)
-            norms = (torch.norm(u_t) / torch.norm(theta, dim=0)).detach()          # their Library.norms
-            l1 = float((xi.detach().squeeze() / norms * mask).abs().sum())          # scaled, masked coefficients
-            if conv(it, l1):
-                break
+                # Recompute library on the (possibly checkpoint-reloaded) net before thresholding
+                _, u_t, theta = library(net, Xtr, cfg.poly_order, cfg.diff_order, known)
+                new_mask = threshold_mask(theta, u_t, cfg.threshold, keep_idx=keep_idx)
+                if not torch.equal(new_mask, mask):
+                    mask = new_mask
+                    conv.reset()
+                xi = least_squares(theta, u_t, mask)
+            if sched.periodic:
+                norms = (torch.norm(u_t) / torch.norm(theta, dim=0).clamp_min(1e-12)).detach()
+                l1 = float((xi.detach().squeeze() / norms.clamp_min(1e-12) * mask).abs().sum())
+                if conv(it, l1):
+                    break
     u, u_t, theta = library(net, Xtr, cfg.poly_order, cfg.diff_order, known)
     xi = least_squares(theta, u_t, mask).detach().squeeze().numpy()
     final = dict(iterations=it + 1, data=float(torch.mean((u - ytr) ** 2)), reg=float(torch.mean((u_t[:, 0] - theta.detach() @ torch.as_tensor(xi)) ** 2)))
@@ -233,7 +259,9 @@ def run(cfg, experiment="compare"):
     net, xi, final = train(cfg, X, y)
     N = names(cfg)
     metrics = E.evaluate(as_method(net, xi, cfg), cfg)
-    metrics.update(method="deepymod", Lambda=dict(zip(N, xi.tolist())), terms=[n for n, c in zip(N, xi) if c != 0],adv=None if cfg.known_op else float(xi[cfg.diff_order + 2]), final=final)
+    metrics.update(method="deepymod_ko" if cfg.known_op else "deepymod", known_op=cfg.known_op,
+                   Lambda=dict(zip(N, xi.tolist())), terms=[n for n, c in zip(N, xi) if c != 0],
+                   adv=None if cfg.known_op else float(xi[cfg.diff_order + 2]), final=final)
     folder.mkdir(parents=True, exist_ok=True)
     torch.save(net.state_dict(), folder / "net.pt")
     np.save(folder / "xi.npy", xi)
@@ -249,8 +277,10 @@ if __name__ == "__main__":
     ap.add_argument("--sig", type=int, default=1)
     ap.add_argument("--k", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--poly-order", type=int, default=None)
     ap.add_argument("--known-op", action="store_true", help="known-operator variant (same knowledge as ours)")
     ap.add_argument("--experiment", default="compare")
     a = ap.parse_args()
-    cfg = DConfig(equation=D.SOURCES[a.source][0], source=a.source, n_obs=a.n_obs, sig_pct=a.sig, k=a.k, seed=a.seed,known_op=a.known_op)
+    cfg = DConfig(equation=D.SOURCES[a.source][0], source=a.source, n_obs=a.n_obs, sig_pct=a.sig, k=a.k, seed=a.seed,
+                  known_op=a.known_op, poly_order=a.poly_order)
     print(json.dumps(run(cfg, a.experiment), indent=1))
