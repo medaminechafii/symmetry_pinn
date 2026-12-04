@@ -503,3 +503,28 @@ baselines as the pilot chains). rhs_err / g_err / nu err from compare/evaluate.p
   exactly e^u); rd_u5: even the oracle helps only 1.6x (u^5 weakly identified by the data).
 - nu_hat is not always better with the exact symmetry (rd_cubic, rd_exp): the symmetry fixes g_hat's form; nu and g
   trade off in the fit.
+
+rd_exp diagnosis (2026-12-04): why the loop misses the u-shift (x d/dx + 2t d/dt - 2 d/du, needs g' = g)
+- On the BASELINE model the true u-shift is not a near-symmetry: |A_n w|/sqrt(n) = 0.046 (poly0) / 0.029 (MLP0), worse
+  than the first 7-8 SVD candidates (0.003 ... 0.039). It is spread over several candidates (largest |cos| 0.69 with
+  candidate 3); even the span of the first 4 candidates is 0.53 away. poly0: candidates 1.1 and 1.2 unrelated (start
+  distance 0.99, 0.98), both rejected (R 8.4, 1.36) -> max_rej 2 ends the pass; the u-shift is never tested.
+  MLP0: candidate 1.2 partly aligned (start 0.55), accepted, ends 0.33 away (not the symmetry).
+- Cause: g_hat is wrong where the data are thin. Large u exists only at the start (-e^u pulls u down): of 740 training
+  observations only 8 have u > 0.3, all at t <= 0.15; 1.1 % of the (t, x) grid of experiment 0 has u > 0.3 (u max 0.65).
+  Relative error of g_hat vs -e^u over the true solution's u values:
+  | | overall | u < -0.45 (75 %) | -0.45..0.05 (21 %) | 0.05..0.3 (3.4 %) | 0.3..0.55 (1 %) | > 0.55 (0.1 %) |
+  |---|---|---|---|---|---|---|
+  | baseline poly0 | 1.08 % | 0.60 % | 0.51 % | 0.52 % | 2.6 % | 6.6 % |
+  | baseline MLP0 | 0.85 % | 0.25 % | 0.40 % | 0.50 % | 2.0 % | 5.7 % |
+  | oracle poly0 | 0.06 % | 0.06 % | 0.06 % | 0.06 % | 0.06 % | 0.07 % |
+  | oracle MLP0 | 0.07 % | 0.07 % | 0.07 % | 0.07 % | 0.07 % | 0.14 % |
+  g' - g of the baseline g_hat (should be 0): ~0.01-0.03 for u <= 0.05, 0.16 at u = 0.3, 0.44 at u = 0.55.
+- The fit is not the problem: at the 8 large-u points the baseline already fits at the noise level (RMS 0.0042 vs noise
+  std 0.0035; 0.0034 at the other points). 8 early points cannot pin g at large u; more fitting = fitting noise.
+  A longer T does not help either (it adds small-u data and, at fixed N, halves the early points).
+- Circularity: the SVD proposes only directions the CURRENT g_hat nearly satisfies. Here g_hat is wrong exactly where
+  the symmetry links large u to small u, so the true symmetry looks violated and is never proposed, although enforcing
+  it fixes g_hat (oracle: relative error 1.1 % -> 0.06 %, uniform over u; rhs_err 12x lower).
+- Possible remedies (not tested): more observations at early times; several experiments (initial conditions) in one
+  training; weighting the criterion by data density. Recorded as a limitation of the method.
