@@ -9,6 +9,16 @@
 # Run from anywhere on branch loop, venv active:   nohup bash runs/sensors_test.sh > logs/sensors_test.out 2>&1 &
 cd "$(dirname "$0")/.."
 mkdir -p logs/sensors
+# the sensor data file (written only if missing; the scattered files are not touched)
+python3 -c "
+import numpy as np
+from symloop import data as D
+p = D.sparse_path('cubic', 1000, 1, 'sensors')
+if not p.exists():
+    t, U = D.make_dense('cubic')
+    np.savez(p, **D.make_sparse(t, U, 1000, 1, 'sensors'), nu=D.NU)
+    print('wrote', p)
+" || exit 1
 export OMP_NUM_THREADS=1
 timed() {      # timed <log name> <command...>: runs the command, appends its wall time to the log
   local log="logs/sensors/$1.log"; shift
