@@ -479,3 +479,27 @@ Pilot 10 results (ubuntu, 2026-12-03, runs/pilot10.sh; copied to results/Untitle
   a degree-5 polynomial or an MLP only approximates e^u on the data range, so the symmetry is only approximate for
   g_hat (same family of limitation as rd_u5: the loop recovers what g_hat identifies).
 - nu_hat improves in 4 of the accepting chains (heat 10x), unchanged in burgers_const, slightly worse in rd_exp MLP0.
+
+Oracle vs loop (Mac, 2026-12-04; compare/oracle.py = our loss with the TRUE non-trivial generators, fixed; same
+baselines as the pilot chains). rhs_err / g_err / nu err from compare/evaluate.py; one data draw each.
+| data (arm) | rhs base / loop / oracle | g_err base / loop / oracle | nu err % base / loop / oracle | loop found |
+|---|---|---|---|---|
+| cubic (poly, repro) | 0.0059 / 0.0016 / 0.0016 | 1.3e-3 / 8e-5 / 8e-5 | 0.38 / 0.17 / 0.17 | all |
+| g0 (poly0) | 0.0067 / 0.0010 / 0.0009 | 1.4e-3 / 1.2e-5 / 4.1e-6 | 0.28 / 0.11 / 0.11 | all |
+| heat (poly) | 0.0017 / 0.0002 / 0.0001 | 3.6e-4 / 3.7e-9 / 2.8e-9 | 0.21 / 0.02 / 0.01 | 5 of 6 |
+| rd_lin (poly) | 0.0059 / 0.0005 / 0.00004 | 1.6e-3 / 5.0e-6 / 2.8e-6 | 0.22 / 0.11 / 0.00 | all |
+| rd_cubic (poly) | 0.0184 / 0.0029 / 0.0012 | 3.3e-3 / 6.8e-4 / 2.5e-4 | 0.03 / 0.37 / 0.18 | all |
+| burgers_const (poly0) | 0.0080 / 0.0025 / 0.0006 | 4.6e-3 / 1.6e-3 / 5.6e-5 | 0.51 / 0.52 / 0.19 | all |
+| rd_u2 (poly) | 0.0029 / 0.0031 / 0.0004 | 4.4e-4 / 6.2e-4 / 3.6e-6 | 0.17 / 0.78 / 0.18 | found (dist 0.028) |
+| rd_u5 (poly) | 0.0320 / 0.0389 / 0.0198 | 5.5e-3 / 6.3e-3 / 3.8e-3 | 0.64 / 1.12 / 0.97 | wrong weight (-1) |
+| rd_exp (poly0) | 0.0103 / 0.0103 / 0.0008 | 6.5e-3 / 6.5e-3 / 3.9e-4 | 0.11 / 0.11 / 0.30 | missed |
+| rd_exp (MLP0) | 0.0081 / 0.0055 / 0.0008 | 5.1e-3 / 3.4e-3 / 4.1e-4 | 0.20 / 0.25 / 0.30 | missed |
+- Loop = oracle (within ~2x) on cubic, g0, heat (despite the missed 6th generator), rd_lin.
+- Found but not as good as the oracle: rd_cubic (2.4x), burgers_const (4x), and rd_u2 (7x: the loop's final model is no
+  better than the baseline although the accepted vector is only 0.028 from the true one). Finding the right direction is
+  not enough: the accepted (learned, cleaned) vector must be precise. Candidate improvement: refine / snap the accepted
+  generators before the combined training (not tested).
+- Misses cost a lot where the oracle helps a lot: rd_exp (oracle 12x better than baseline even though no g_hat can be
+  exactly e^u); rd_u5: even the oracle helps only 1.6x (u^5 weakly identified by the data).
+- nu_hat is not always better with the exact symmetry (rd_cubic, rd_exp): the symmetry fixes g_hat's form; nu and g
+  trade off in the fit.

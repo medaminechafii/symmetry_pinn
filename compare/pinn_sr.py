@@ -5,12 +5,15 @@
     loss = log(L_data + alpha L_phys + 1e-7 ||Lambda||_1)
     1. pretraining: L-BFGS-B (scipy; maxiter = maxfun = 10000, maxcor 50, maxls 50, ftol eps) on network AND Lambda,
        alpha 1
-    2. ADO, 6 times: STRidge on Lambda (network fixed), then 1000 Adam steps (lr 1e-3, betas 0.99 / 0.9) on the
+    2. ADO, 6 times: STRidge on Lambda (network fixed), then 1000 Adam steps (lr 1e-4, betas 0.9 / 0.999) on the
        network only (Lambda fixed), alpha 2; then one last STRidge
     network: 8 x 20 tanh, inputs scaled to [-1, 1], truncated-normal Xavier init, zero biases;
     collocation: 50000 Latin hypercube points + the training points.
 Differences from their script (ours): our observations and noise instead of their 10 sensors (no 80/20 validation split:
-their validation loss is only printed); float64 instead of float32; scipy's qmc Latin hypercube instead of pyDOE.
+their validation loss is only printed); float64 instead of float32; scipy's qmc Latin hypercube instead of pyDOE;
+ADO Adam uses standard betas (0.9, 0.999) and lr 1e-4 (inside the paper's stated 1e-5..1e-3 range, Methods p. 11) instead
+of their script's unstable (lr 1e-3, betas 0.99/0.9) which collapsed the tightly pretrained 1%-noise network to zero;
+zero-norm columns in STRidge are guarded instead of dividing by 0.
 
     python -m compare.pinn_sr --source cubic --sig 1 --k 0 --seed 0 --experiment compare
 """
@@ -50,6 +53,8 @@ class SRConfig:
     pre_iter: int = 10000
     ado_iter: int = 6
     ado_adam: int = 1000
+    ado_lr: float = 1e-4
+    ado_betas: tuple = (0.9, 0.999)
     gamma: float = 1e-7
     alpha_ado: float = 2.0
     str_lam: float = 1e-5
@@ -120,7 +125,9 @@ def stridge(X, y, lam, maxit, tol, w0):
 def train_stridge(R0, Ut, w_inherit, state, cfg, first):
     """Their TrainSTRidge: columns scaled to unit L2 norm, 80/20 split of the rows (seed 0), tolerance search scored by
     held-out MSE + l0 * (number of terms). l0 (set in the first call) and the tolerance carry over between calls."""
-    Mreg = 1.0 / np.linalg.norm(R0, axis=0)
+    norms = np.linalg.norm(R0, axis=0)
+    nz = norms > 0
+    Mreg = np.where(nz, 1.0 / np.where(nz, norms, 1.0), 0.0)
     R = R0 * Mreg
     n = R.shape[0]
     train = np.random.RandomState(0).choice(n, int(n * cfg.str_split), replace=False)
@@ -128,13 +135,14 @@ def train_stridge(R0, Ut, w_inherit, state, cfg, first):
     d_tol = cfg.str_dtol
     if first:
         state["tol"] = d_tol
-    w_best = w_inherit / Mreg
+    w_init = np.where(nz, w_inherit * norms, 0.0)
+    w_best = w_init.copy()
     err_f = np.mean((Ut[test] - R[test] @ w_best) ** 2)
     if first:
         state["l0"] = err_f
     err_best = err_f + state["l0"] * np.count_nonzero(w_best)
     for _ in range(cfg.str_maxit):
-        w = stridge(R[train], Ut[train], cfg.str_lam, cfg.str_iters, state["tol"], w_inherit / Mreg)
+        w = stridge(R[train], Ut[train], cfg.str_lam, cfg.str_iters, state["tol"], w_init)
         err = np.mean((Ut[test] - R[test] @ w) ** 2) + state["l0"] * np.count_nonzero(w)
         if err <= err_best:
             err_best, w_best = err, w
@@ -192,7 +200,7 @@ def train(cfg, xo, to, uo):
         new = train_stridge(Phi.detach().numpy(), ut.detach().numpy(), lam.numpy(), state, cfg, first)
         lam.copy_(torch.as_tensor(new))
 
-    opt = torch.optim.Adam(net.parameters(), lr=1e-3, betas=(0.99, 0.9), eps=1e-8)
+    opt = torch.optim.Adam(net.parameters(), lr=cfg.ado_lr, betas=tuple(cfg.ado_betas), eps=1e-8)
     for it in range(cfg.ado_iter):                                            # 2. ADO
         stridge_step(first=(it == 0))
         for _ in range(cfg.ado_adam):
