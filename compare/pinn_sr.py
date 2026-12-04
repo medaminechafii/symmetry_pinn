@@ -14,8 +14,12 @@ their validation loss is only printed); float64 instead of float32; scipy's qmc 
 ADO Adam uses standard betas (0.9, 0.999) and lr 1e-4 (inside the paper's stated 1e-5..1e-3 range, Methods p. 11) instead
 of their script's unstable (lr 1e-3, betas 0.99/0.9) which collapsed the tightly pretrained 1%-noise network to zero;
 zero-norm columns in STRidge are guarded instead of dividing by 0.
+known_backbone=True (--known-backbone): matches Chen et al. p. 8 (cell migration) and our grey-box prior -- fixes the
+known non-g/non-nu part of eq.F (-u u_x for Burgers, 0 for RD), keeps u_xx (nu) always active in STRidge, and applies
+ADO + STRidge to the degree-5 polynomial library [1, u, ..., u^5] for g(u) (2nd-order autograd only).
 
     python -m compare.pinn_sr --source cubic --sig 1 --k 0 --seed 0 --experiment compare
+    python -m compare.pinn_sr --source cubic --known-backbone --experiment compare
 """
 import argparse
 import hashlib
@@ -29,11 +33,13 @@ from scipy.stats import qmc
 
 from compare import evaluate as E
 from symloop import data as D
+from symloop.equations import EQUATIONS
 from symloop.jets import as_inputs, jets
 from symloop.train import RESULTS
 
 NAMES = ["1", "u", "u^2", "u^3", "u_x", "u u_x", "u^2 u_x", "u^3 u_x", "u_xx", "u u_xx", "u^2 u_xx", "u^3 u_xx",
          "u_xxx", "u u_xxx", "u^2 u_xxx", "u^3 u_xxx"]
+KB_NAMES = ["u_xx", "1", "u", "u^2", "u^3", "u^4", "u^5"]   # known_backbone=True: nu u_xx (always kept) + poly g(u)
 I_ADV, I_NU = 5, 8          # u u_x (true coefficient -1 for Burgers, 0 for RD) and u_xx (true coefficient nu)
 
 
@@ -62,18 +68,26 @@ class SRConfig:
     str_maxit: int = 100
     str_iters: int = 10
     str_split: float = 0.8
+    known_backbone: bool = False
 
 
 def run_id(cfg):
-    h = hashlib.sha1(json.dumps(asdict(cfg), sort_keys=True).encode()).hexdigest()[:8]
-    return f"pinnsr_{cfg.source}_N{cfg.n_obs}_s{cfg.sig_pct}_k{cfg.k}_seed{cfg.seed}_{h}"
+    d = asdict(cfg)
+    if not d.get("known_backbone", False):
+        d.pop("known_backbone", None)             # keep hash identical to existing default runs
+    h = hashlib.sha1(json.dumps(d, sort_keys=True).encode()).hexdigest()[:8]
+    tag = "_kb" if cfg.known_backbone else ""
+    return f"pinnsr{tag}_{cfg.source}_N{cfg.n_obs}_s{cfg.sig_pct}_k{cfg.k}_seed{cfg.seed}_{h}"
 
 
-def library(J):
-    """The 16 columns in their order, for torch tensors or numpy arrays (J: u, u_x, u_xx, u_xxx)."""
+def library(J, known_backbone=False):
+    """Candidate columns for torch tensors or numpy arrays: 16 full-PDE terms, or 7 terms [u_xx, 1, u..u^5]."""
     u = J["u"]
-    powers = [u ** 0, u, u ** 2, u ** 3]
-    cols = [p * d for d in (1, J["u_x"], J["u_xx"], J["u_xxx"]) for p in powers]
+    if known_backbone:
+        cols = [J["u_xx"]] + [u ** p for p in range(6)]
+    else:
+        powers = [u ** 0, u, u ** 2, u ** 3]
+        cols = [p * d for d in (1, J["u_x"], J["u_xx"], J["u_xxx"]) for p in powers]
     return torch.stack(cols, dim=-1) if torch.is_tensor(u) else np.stack(cols, axis=-1)
 
 
@@ -96,15 +110,15 @@ class SRNet(torch.nn.Module):
         return self.layers[-1](h).squeeze(-1)
 
 
-def stridge(X, y, lam, maxit, tol, w0):
-    """Their STRidge (from PDE-FIND, Rudy et al. 2017), columns already normalised: start from w0, cut |w| < tol,
-    ridge on the rest, until the number of terms stops changing; then least squares on the kept terms."""
+def stridge(X, y, lam, maxit, tol, w0, keep_idx=()):
+    """Their STRidge (from PDE-FIND, Rudy et al. 2017), columns already normalised: start from w0, cut |w| < tol
+    (except keep_idx), ridge on the rest, until the number of terms stops changing; then least squares on kept terms."""
     d = X.shape[1]
     w = w0.copy()
-    biginds = np.where(np.abs(w) > tol)[0]
+    biginds = np.union1d(np.where(np.abs(w) > tol)[0], keep_idx).astype(int)
     num_relevant = d
     for j in range(maxit):
-        smallinds = np.where(np.abs(w) < tol)[0]
+        smallinds = np.setdiff1d(np.where(np.abs(w) < tol)[0], keep_idx)
         new_biginds = np.setdiff1d(np.arange(d), smallinds)
         if num_relevant == len(new_biginds):
             break
@@ -122,7 +136,7 @@ def stridge(X, y, lam, maxit, tol, w0):
     return w
 
 
-def train_stridge(R0, Ut, w_inherit, state, cfg, first):
+def train_stridge(R0, Ut, w_inherit, state, cfg, first, keep_idx=()):
     """Their TrainSTRidge: columns scaled to unit L2 norm, 80/20 split of the rows (seed 0), tolerance search scored by
     held-out MSE + l0 * (number of terms). l0 (set in the first call) and the tolerance carry over between calls."""
     norms = np.linalg.norm(R0, axis=0)
@@ -142,7 +156,7 @@ def train_stridge(R0, Ut, w_inherit, state, cfg, first):
         state["l0"] = err_f
     err_best = err_f + state["l0"] * np.count_nonzero(w_best)
     for _ in range(cfg.str_maxit):
-        w = stridge(R[train], Ut[train], cfg.str_lam, cfg.str_iters, state["tol"], w_init)
+        w = stridge(R[train], Ut[train], cfg.str_lam, cfg.str_iters, state["tol"], w_init, keep_idx=keep_idx)
         err = np.mean((Ut[test] - R[test] @ w) ** 2) + state["l0"] * np.count_nonzero(w)
         if err <= err_best:
             err_best, w_best = err, w
@@ -172,23 +186,29 @@ def scipy_lbfgs(params, loss_fn, maxiter):
 
 
 def train(cfg, xo, to, uo):
+    eq = EQUATIONS[cfg.equation]()
+    kb = cfg.known_backbone
+    names = KB_NAMES if kb else NAMES
+    keep_idx = (0,) if kb else ()
     torch.manual_seed(cfg.seed)
     net = SRNet(cfg.width, cfg.depth)
-    lam = torch.zeros(len(NAMES), requires_grad=True)
+    lam = torch.zeros(len(names), requires_grad=True)
     P = qmc.LatinHypercube(d=2, seed=cfg.seed).random(cfg.n_colloc)
     xc, tc = as_inputs(np.concatenate([P[:, 0] * D.x[-1], xo.numpy()]), np.concatenate([P[:, 1] * D.T, to.numpy()]))
     alpha = [1.0]
 
     def parts():
-        J = jets(net, xc, tc, order=3)
-        Phi = library(J)
+        J = jets(net, xc, tc, order=2 if kb else 3)
+        Phi = library(J, known_backbone=kb)
+        target = J["u_t"] - eq.F(None, None, J["u"], J["u_x"], 0 * J["u_xx"], 0 * J["u"], 0.0) if kb else J["u_t"]
         L_u = torch.mean((net(xo, to) - uo) ** 2)
-        L_f = torch.mean((Phi @ lam - J["u_t"]) ** 2)
-        return L_u, L_f, Phi, J["u_t"]
+        L_f = torch.mean((Phi @ lam - target) ** 2)
+        return L_u, L_f, Phi, target
 
     def loss():
         L_u, L_f, _, _ = parts()
-        return torch.log(L_u + alpha[0] * L_f + cfg.gamma * lam.abs().sum())
+        l1 = lam[1:].abs().sum() if kb else lam.abs().sum()
+        return torch.log(L_u + alpha[0] * L_f + cfg.gamma * l1)
 
     scipy_lbfgs(list(net.parameters()) + [lam], loss, cfg.pre_iter)          # 1. pretraining
     lam.requires_grad_(False)
@@ -196,8 +216,9 @@ def train(cfg, xo, to, uo):
     state = {}
 
     def stridge_step(first):
-        _, _, Phi, ut = parts()
-        new = train_stridge(Phi.detach().numpy(), ut.detach().numpy(), lam.numpy(), state, cfg, first)
+        _, _, Phi, target = parts()
+        new = train_stridge(Phi.detach().numpy(), target.detach().numpy(), lam.numpy(), state, cfg, first,
+                            keep_idx=keep_idx)
         lam.copy_(torch.as_tensor(new))
 
     opt = torch.optim.Adam(net.parameters(), lr=cfg.ado_lr, betas=tuple(cfg.ado_betas), eps=1e-8)
@@ -213,19 +234,26 @@ def train(cfg, xo, to, uo):
     return net, lam.numpy().copy(), dict(data=L_u.item(), pde=L_f.item())
 
 
-def as_method(net, lam):
+def as_method(net, lam, cfg=None):
     """The common interface of compare/evaluate.py."""
-    def F_hat(J):
-        return library(J) @ lam
+    kb = cfg is not None and cfg.known_backbone
+    eq = EQUATIONS[cfg.equation]() if kb else None
 
     def g_hat(u):
+        if kb:
+            return sum(lam[1 + p] * u ** p for p in range(6))
         return lam[0] + lam[1] * u + lam[2] * u ** 2 + lam[3] * u ** 3
+
+    def F_hat(J):
+        if kb:
+            return eq.F(None, None, J["u"], J["u_x"], J["u_xx"], g_hat(J["u"]), float(lam[0]))
+        return library(J) @ lam
 
     def predict(x, t):
         with torch.no_grad():
             return net(torch.as_tensor(x), torch.as_tensor(t)).numpy()
 
-    return dict(F_hat=F_hat, g_hat=g_hat, predict=predict, nu=float(lam[I_NU]))
+    return dict(F_hat=F_hat, g_hat=g_hat, predict=predict, nu=float(lam[0] if kb else lam[I_NU]))
 
 
 def run(cfg, experiment="compare"):
@@ -236,9 +264,12 @@ def run(cfg, experiment="compare"):
         return json.loads((folder / "metrics.json").read_text())
     (xo, to, uo), _ = E.observations(cfg)
     net, lam, final = train(cfg, *(torch.as_tensor(a) for a in (xo, to, uo)))
-    metrics = E.evaluate(as_method(net, lam), cfg)
-    metrics.update(method="pinn_sr", Lambda=dict(zip(NAMES, lam.tolist())),
-                   terms=[n for n, c in zip(NAMES, lam) if c != 0], adv=float(lam[I_ADV]), final=final)
+    names = KB_NAMES if cfg.known_backbone else NAMES
+    metrics = E.evaluate(as_method(net, lam, cfg), cfg)
+    adv = (-1.0 if cfg.equation == "burgers" else 0.0) if cfg.known_backbone else float(lam[I_ADV])
+    metrics.update(method="pinn_sr_kb" if cfg.known_backbone else "pinn_sr", known_backbone=cfg.known_backbone,
+                   Lambda=dict(zip(names, lam.tolist())), terms=[n for n, c in zip(names, lam) if c != 0],
+                   adv=adv, final=final)
     folder.mkdir(parents=True, exist_ok=True)
     torch.save(net.state_dict(), folder / "net.pt")
     np.save(folder / "lambda.npy", lam)
@@ -254,7 +285,9 @@ if __name__ == "__main__":
     ap.add_argument("--sig", type=int, default=1)
     ap.add_argument("--k", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--known-backbone", action="store_true")
     ap.add_argument("--experiment", default="compare")
     a = ap.parse_args()
-    cfg = SRConfig(equation=D.SOURCES[a.source][0], source=a.source, n_obs=a.n_obs, sig_pct=a.sig, k=a.k, seed=a.seed)
+    cfg = SRConfig(equation=D.SOURCES[a.source][0], source=a.source, n_obs=a.n_obs, sig_pct=a.sig, k=a.k, seed=a.seed,
+                   known_backbone=a.known_backbone)
     print(json.dumps(run(cfg, a.experiment), indent=1))
