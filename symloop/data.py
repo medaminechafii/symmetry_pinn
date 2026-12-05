@@ -34,6 +34,9 @@ SOURCES = {  # data set -> (equation, g, initial condition); the equation's F (e
     "burgers_lin":  ("burgers",            lambda u: -u,             "sin"),
     "rd_lin":       ("reaction_diffusion", lambda u: -u,             "sin"),
     "heat":         ("reaction_diffusion", lambda u: 0*u,            "sin"),
+    "kdv_g0":       ("kdv",                lambda u: 0*u,            "sin"),
+    "kdv_const":    ("kdv",                lambda u: 0*u + 0.5,      "sin"),       # g(0) != 0: arm poly0
+    "kdv_cubic":    ("kdv",                lambda u: -u**3,          "sin"),       # control: translations only
 }
 SENSORS = {1000:(10,100), 200:(5,40), 50: (5,10)}
 x = np.linspace(0,L,N_X,endpoint=False)
@@ -45,15 +48,18 @@ def d_x(u):
 def d_xx(u):
     return np.fft.ifft(-KX**2 * np.fft.fft(u)).real
 
-def rhs(u, eq, g, nu=NU):
-    """u_t as a function of u: the equation's own F with spectral u_x, u_xx (autonomous: F must not use t)."""
-    return eq.F(x, None, u, d_x(u), d_xx(u), g(u), nu)
+def d_xxx(u):
+    return np.fft.ifft((1j * KX) ** 3 * np.fft.fft(u)).real
 
-def n_steps(nu=NU):
-    """Number of RK4 steps: half the RK4 stability limit of the stiffest diffusion mode."""
-    lam = nu * (N_X / 2) ** 2
-    dt_max = 2.785 / lam
-    return int(np.ceil(T/(0.5 * dt_max)))
+def rhs(u, eq, g, nu):
+    """u_t as a function of u: the equation's own F with spectral derivatives (autonomous: F must not use t)."""
+    u_xxx = d_xxx(u) if eq.order >= 3 else 0
+    return eq.F(x, None, u, d_x(u), d_xx(u), g(u), nu, u_xxx=u_xxx)
+
+def n_steps(eq, nu):
+    """Number of RK4 steps: half the RK4 stability limit of the stiffest mode of the linear term."""
+    dt_max = 2.785 / eq.stiffness(nu, N_X / 2)
+    return int(np.ceil(T / (0.5 * dt_max)))
 
 def rk4_step(u, dt, eq, g, nu):
     k1 = rhs(u, eq, g, nu)
@@ -62,13 +68,13 @@ def rk4_step(u, dt, eq, g, nu):
     k4 = rhs(u + dt * k3, eq, g, nu)
     return u + dt / 6 * (k1 + k2 * 2 + k3 * 2 + k4)
 
-def solve(u0, eq, g, nu=NU):
-    """Solve from u0 to T; return the saved times t (n_t,) and solutions U (n_t,N_X)."""
-    steps = n_steps(nu)
+def solve(u0, eq, g, nu):
+    """Solve from u0 to T; return the saved times t (n_t,) and solutions U (n_t, N_X)."""
+    steps = n_steps(eq, nu)
     dt = T / steps
     u, U = u0.copy(), [u0.copy()]
     for n in range(1, steps + 1):
-        u = rk4_step(u,dt,eq,g,nu)
+        u = rk4_step(u, dt, eq, g, nu)
         if n % SAVE_EVERY == 0:
             U.append(u.copy())
     t = np.linspace(0, T, steps + 1)[::SAVE_EVERY]
@@ -86,14 +92,14 @@ def random_ic(rng, kind="sin"):
         return 0.5 + s / 3
     raise ValueError(f"unknown initial condition {kind!r}")
 
-def make_dense(name, nu=NU):
+def make_dense(name):
     """All N_EXP experiments of one data set: t (n_t,), U (N_EXP, n_t, N_X)."""
     eq_name, g, ic = SOURCES[name]
     eq = EQUATIONS[eq_name]()
     U = []
     for i in range(N_EXP):
         u0 = random_ic(np.random.default_rng(i), ic)      # experiment i: always the same draws
-        t, Ui = solve(u0, eq, g, nu)
+        t, Ui = solve(u0, eq, g, eq.nu_true)
         U.append(Ui)
     return t, np.array(U)
 
@@ -151,11 +157,12 @@ def save_all(names=tuple(SOURCES), n_list=(50, 200, 1000), sig_list=(0,1,3),layo
     out.mkdir(exist_ok=True)
     for name in names:
         t, U = make_dense(name)
-        np.savez(out / f"dense_{name}.npz", x=x, t=t, U=U, nu=NU)
+        nu_true = EQUATIONS[SOURCES[name][0]]().nu_true
+        np.savez(out / f"dense_{name}.npz", x=x, t=t, U=U, nu=nu_true)
         for layout in layouts:
             for n_obs in n_list:
                 for sig in sig_list:
-                    np.savez(sparse_path(name, n_obs, sig, layout, out), **make_sparse(t, U, n_obs, sig,layout), nu=NU)
+                    np.savez(sparse_path(name, n_obs, sig, layout, out), **make_sparse(t, U, n_obs, sig,layout), nu=nu_true)
         print("wrote", name)
 
 def load(name, n_obs, sig_pct, k,layout="scattered", out=DATA):

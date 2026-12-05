@@ -30,7 +30,7 @@ class Burgers(Equation):
         "burgers_const": ("d/dx", "d/dt", "Galilean", "scaling_const"),
         "burgers_lin": ("d/dx", "d/dt"),
     }
-    def F(self, x, t, u, u_x, u_xx, g, nu):
+    def F(self, x, t, u, u_x, u_xx, g, nu, u_xxx=0):
         return -u * u_x + nu * u_xx + g
 
     def true_symmetries(self, source):

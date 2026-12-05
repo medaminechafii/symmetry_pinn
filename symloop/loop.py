@@ -73,7 +73,7 @@ def matrix(cfg, experiment, basis):
     """A (n x 30) of a trained run at its own collocation points, as na numpy array."""
     net, g, nu = load_model(cfg,experiment)
     x, t = collocation(cfg)
-    J = detach(jets(net, x, t, order=3, with_t=False))
+    J = detach(jets(net, x, t, order=2 * basis.eq.order - 1, with_t=False))
     return basis.matrix(x, t, J, g,nu()).detach().numpy()
 
 def held_out_sq_err(cfg, experiment):
@@ -202,8 +202,8 @@ def run_loop(lc, experiment="loop", verbose=True):
     true = [gn for gn in eq.true_symmetries(lc.base.source) if gn not in ("d/dx", "d/dt")]
     dist = res(accepted)
     result = dict(step="result", n_accepted=len(accepted), final="baseline" if M_cfg is B_cfg else "combined",
-                  final_run=run_id(M_cfg), nu_err=abs(M["nu_hat"] - D.NU) / D.NU,
-                  nu_err_base=abs(B["nu_hat"] - D.NU) / D.NU, c=M["c"], c_base=B["c"],
+                  final_run=run_id(M_cfg), nu_err=abs(M["nu_hat"] - eq.nu_true) / eq.nu_true,
+                  nu_err_base=abs(B["nu_hat"] - eq.nu_true) / eq.nu_true, c=M["c"], c_base=B["c"],
                   res=dist, true_found={gn: dist[gn] < 0.1 for gn in true},
                   accepted_vectors=[a.tolist() for a in accepted])
     log(**result)

@@ -75,7 +75,7 @@ def train(cfg,xo,to,uo,verbose=False):
     params = list(net.parameters()) + list(nu.parameters()) + list(g.parameters()) + list(gen.parameters() if gen is not None else [])
     history = []
     def losses():
-        J = jets(net,xc,tc,order = 3 if cfg.use_sym else 2)
+        J = jets(net, xc, tc, order=2 * eq.order - 1 if cfg.use_sym else eq.order)
         data = torch.mean((net(xo,to) - uo)**2)
         pde = torch.mean(eq.residual(J,xc,tc,g,nu())**2)
         sym = None
@@ -129,7 +129,8 @@ def run(cfg, experiment="default", verbose=True):
     nu_hat = nu().item()
     metrics = {
         "run": folder.name, "experiment": experiment,
-        "nu_hat": nu_hat, "nu_err": abs(nu_hat - D.NU) / D.NU,
+        "nu_hat": nu_hat, 
+        "nu_err": abs(nu_hat - EQUATIONS[cfg.equation]().nu_true) / EQUATIONS[cfg.equation]().nu_true,
         "c": g.c.tolist() if hasattr(g, "c") else None,
         "data_final": final["data"], "pde_final": final["pde"], "sym_final": final["sym"],
         "noise_var": float(torch.mean((u - uc)[~hold] ** 2)),

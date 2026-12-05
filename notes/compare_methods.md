@@ -104,3 +104,63 @@ for g (as our poly arm) + u_xx (nu, always kept).
   - DeePyMoD (65e213a, applies also with known_op off): library recomputed after the checkpoint reload; convergence only
     checked after the first mask update; convergence counter reset when the mask changes. Not yet documented in the
     docstring; proposal: one option (default = their exact logic).
+
+## Sensor layout (ubuntu, 2026-12-05; runs/sensors_test.sh, results/sensors/)
+Cubic, 10 sensors x 100 times (N 1000; 750 training / 250 held out, late window), noise 1 %, k 0, seed 0.
+(The first attempt failed in 2 s: the ubuntu had no sensor data file; the script now writes it if missing.)
+| method | found | nu err | rhs_err |
+|---|---|---|---|
+| baseline (seed 1) | c3 -1.060, c4 0.061, c5 0.248 | 0.16 % | 0.0065 |
+| our loop | scaling as candidate 1.1 (R 0.996, p 0.67, distance 3.5e-6, drift 0.6 deg); false ones rejected (R 5.6, 328, 5.5, 137); final c3 -0.986, others < 1e-3 | 0.16 % | 0.0023 |
+| oracle (true scaling) | | 0.11 % | 0.00077 |
+| DeePyMoD, whole RHS | u_xx 0.127, u u_x -1.52, u^3 u_x +3.18, no u^3 | 27 % | 0.26 |
+| DeePyMoD, known operator | 1: 0.08, u: -1.85, nu -0.026 (negative) | 126 % | 1.09 |
+| PINN-SR as published (their ADO Adam) | collapsed: only u_xx 0.050 left; data loss 0.034 | 50 % | 0.73 |
+| PINN-SR, known backbone (adjusted Adam) | u_xx 0.0999; g: u 0.017, u^2 -0.024, u^3 -1.49, u^4 -0.62 | 0.14 % | 0.078 |
+- The loop behaves as on scattered data (same decisions pattern).
+- DeePyMoD breaks down on sensors: its library is evaluated only at the data points, i.e. at 10 x-positions, so the
+  network's derivatives between sensors are unconstrained. Methods with collocation points (ours, PINN-SR) bridge the
+  gaps. Structural weakness of DeePyMoD's design for sensor data, not a tuning issue.
+
+## Our loop at 10 % noise, sensors (Mac, 2026-12-05; results/sensors_s10/, 16 min incl. oracle)
+Cubic, 10 sensors x 100 times, noise std = 10 % of the signal std (PINN-SR's noise level), k 0, default rule.
+Data file data/sparse_cubic_N1000_s10_sens.npz generated for this run (new file only).
+| pass.cand | decision | R | paired p | R_clean | after training |
+|---|---|---|---|---|---|
+| 1.1 | accepted | 0.983 | 0.92 | 0.28 | scaling (distance 0.000, drift 0 deg) |
+| 1.2 | rejected by the PAIRED TEST only | 1.042 | 0.016 | 3.56 | - |
+| 1.3 | rejected (R) | 2.52 | 2e-17 | 147 | nu_hat 0.029 |
+| 2.1 | rejected by the PAIRED TEST only | 1.047 | 0.010 | 4.18 | - |
+| 2.2 | rejected (R) | 2.41 | 3e-16 | 142 | - |
+| | baseline | loop final | oracle |
+|---|---|---|---|
+| g_hat c1..c5 (true 0, 0, -1, 0, 0) | 0.014, -0.129, -0.833, +0.999, 0.016 | 0.000, 0.001, -0.940, 0.007, 0.003 | |
+| rhs_err | 0.063 | 0.0109 | 0.0084 |
+| g_err | 0.0133 | 0.0023 | 0.0018 |
+| nu err | 1.8 % | 0.13 % | 0.08 % |
+- At 10 % noise the R rule alone would have accepted two false candidates (R 1.042, 1.047 <= 1.1); the paired test
+  rejected both (p 0.016, 0.010; their R_clean 3.6 and 4.2 confirm they are worse). Direct evidence for the paired test
+  in the noisy regime (design notes 15.3-15.5).
+- The loop reaches the oracle within 1.3x (rhs_err) and improves the baseline 6x (rhs_err) and 14x (nu error).
+
+### 10 % noise, sensors: all three draws (Mac, 2026-12-05)
+| k | accepted | false accepted? | final g_hat c3 | rhs_err base / loop / oracle | nu err base / loop / oracle |
+|---|---|---|---|---|---|
+| 0 | scaling | no (2 false rejected by the paired test only) | -0.94 | 0.063 / 0.011 / 0.008 | 1.8 / 0.13 / 0.08 % |
+| 1 | scaling + 2 more (R 1.016, 1.019; p 0.23, 0.20; R_clean 12.2, 12.1) | YES: Galilean + projective in the span | -0.001 (g_hat ~ 0) | 0.027 / 0.185 / 0.004 | 0.07 / 19.7 / 0.07 % |
+| 2 | scaling + 1.2 (R 1.027, p 0.26, R_clean 2.8) + 2.1 (R 1.043, p 0.17, R_clean 3.4) | YES: Galilean + projective in the span | -0.001 (g_hat ~ 0) | 0.067 / 0.145 / 0.024 | 0.60 / 19.1 / 2.7 % |
+- k 1 and k 2 repeat the failure of design notes 15.3: false (Galilean/projective-type) candidates pass both R and the
+  paired test (p 0.17-0.26); together with scaling they force g_hat = 0 (c -> 0) and nu_hat compensates (error ~19 %).
+  R_clean (clean solution, not observable) shows they are 3-12x worse.
+- Offline check: a paired test on the COMBINED model would not have caught it either (k 1: R 1.018, p 0.21;
+  k 2: R 1.042, p 0.18; n = 250 held-out points). The late window (t > 1.5) with 10 % noise does not have the power.
+- So at PINN-SR's noise level the loop is not reliable (1 of 3 draws correct; 2 of 3 worse than the baseline).
+  Candidate remedies (not tested): a held-out split with more signal (random instead of late window, the pending
+  "held-out split pilot"), averaging several seeds per candidate, more held-out points.
+
+PINN-SR on sensors (6.7 h published, 3.3 h known backbone, one thread each):
+- As published it collapses again (network ~ flat, data loss 0.034): the same failure as compare_test, now on
+  sensor data. With the adjusted Adam and the known backbone it fits the data at the noise level (5.4e-6) and gets
+  nu to 0.14 %, but g_hat has the same wrong shape as on scattered data: u^3 1.5x too large plus -0.62 u^4.
+- The loop (c3 -0.986, others < 1e-3) and the oracle (rhs 0.00077) get the shape right: on |u| < 0.8 the data
+  cannot tell -u^3 from -1.5 u^3 - 0.6 u^4, the scaling symmetry can.

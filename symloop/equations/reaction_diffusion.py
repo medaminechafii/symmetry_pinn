@@ -45,7 +45,7 @@ class ReactionDiffusion(Equation):
         "rd_lin":       ("d/dx", "d/dt", "u_scale", "galilean_heat", "scaling_lin"),
         "heat":         ("d/dx", "d/dt", "scaling_heat", "u_scale", "u_shift", "sup_x", "sup_x2", "galilean_heat"),
     }
-    def F(self, x, t, u, u_x, u_xx, g, nu):
+    def F(self, x, t, u, u_x, u_xx, g, nu, u_xxx=0):
         return nu * u_xx + g
 
     def true_symmetries(self, source):

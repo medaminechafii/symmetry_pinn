@@ -28,7 +28,9 @@ def true_jets(source, k):
 
 def true_rhs(J, source):
     eq_name, g, _ = D.SOURCES[source]
-    return EQUATIONS[eq_name]().F(None, None, J["u"], J["u_x"], J["u_xx"], g(J["u"]), D.NU)
+    eq = EQUATIONS[eq_name]()
+    return eq.F(None, None, J["u"], J["u_x"], J["u_xx"], g(J["u"]), eq.nu_true, u_xxx=J["u_xxx"])
+
 
 
 def rhs_err(F_hat, source, k):
@@ -101,7 +103,7 @@ def ours(cfg, experiment):
             return g(torch.as_tensor(u)).numpy()
 
     def F_hat(J):
-        return eq.F(None, None, J["u"], J["u_x"], J["u_xx"], g_hat(J["u"]), nu_v)
+        return eq.F(None, None, J["u"], J["u_x"], J["u_xx"], g_hat(J["u"]), nu_v, u_xxx=J["u_xxx"])
 
     def predict(x, t):
         with torch.no_grad():
@@ -112,8 +114,9 @@ def ours(cfg, experiment):
 
 def evaluate(m, cfg, sindy=False):
     """All common numbers for one method result m (dict with F_hat, g_hat, predict, nu)."""
+    nu_true = EQUATIONS[cfg.equation]().nu_true
     out = dict(rhs_err=rhs_err(m["F_hat"], cfg.source, cfg.k), g_err=g_err(m["g_hat"], cfg.source, cfg.k),
-               hold_err=hold_err(m["predict"], cfg), nu_err=abs(m["nu"] - D.NU) / D.NU)
+               hold_err=hold_err(m["predict"], cfg), nu_err=abs(m["nu"] - nu_true) / nu_true)
     if sindy:
         w = sindy_g(m["g_hat"], cfg)
         out["sindy"] = {name: float(c) for name, c in zip(LIB_NAMES, w) if abs(c) > 1e-10}
