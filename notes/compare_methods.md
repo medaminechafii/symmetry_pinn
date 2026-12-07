@@ -193,3 +193,21 @@ Paper (Fig. 2a): u_t = -1.009 u u_x + 0.099 u_xx, mean error 0.88 %.
 - The published Adam did NOT collapse here (10 % noise, their data); the collapse we saw was on our 1 %-noise data, so
   the switch to the adjusted Adam stays a documented deviation, and on their data both settings give the same result.
 - Conclusion: the port reproduces the paper; PINN-SR results on our data reflect the method, not the port.
+
+## DeePyMoD port check on THEIR Burgers example (ubuntu, 2026-12-08; runs/deepymod_port_check.sh, results/deepymod_their_data/)
+Their examples/PDE_Burgers.ipynb (5 % noise, threshold 0.1) and PDE_Burgers_noise.ipynb (100 % noise, threshold 0.3):
+exact delta-peak Burgers solution (nu 0.1, A 1), x in [-3, 4] x t in [0.5, 5], 2000 random samples, their seeds and
+settings (4 x 50 network, poly order 2, conv delta 1e-4); compare/deepymod.py train() with their_logic True / False.
+| noise | logic | terms | u_xx | u u_x | mean rel err | iterations | theirs (published, float32 GPU) |
+|---|---|---|---|---|---|---|---|
+| 5 % | theirs | {u_xx, u u_x} | 0.0957 | -0.9974 | 2.3 % | 7876 | 0.0951 / -1.0045 (2.7 %), 8225 it. |
+| 5 % | ours (65e213a) | {u_xx, u u_x} | 0.0957 | -0.9974 | 2.3 % | 7876 | |
+| 100 % | theirs | {u_xx, u u_x} | 0.0641 | -1.0632 | 21.1 % | 6301 | 0.0676 / -1.0867 (20.4 %) |
+| 100 % | ours | {u_xx, u u_x} | 0.0641 | -1.0634 | 21.1 % | 6401 | |
+- All four PASS: exactly the true terms, coefficients and errors at the level of their published runs (the remaining
+  differences: float64 CPU vs float32 GPU, our train/test split and initialisation seeds). Wall time ~11 min for all 4.
+- The three loop changes of 65e213a make no difference here (identical at 5 %, 2e-4 apart at 100 %). Final runs use
+  their_logic = True (default), so DeePyMoD is reported exactly as published; no deviation left to document except
+  float64 and, for the known-operator variant, the known_op option itself.
+- Conclusion: the port reproduces their examples; DeePyMoD's results on our data (e.g. the breakdown on sensor
+  layouts) reflect the method, not the port.
