@@ -178,3 +178,18 @@ holdout = "random" (26 %, seed 0): 762 training / 238 held-out points, 25 % of t
   the ~240 noisy held-out points do not resolve it. Not a matter of which points are held out but of how many.
 - Next ideas (not tested): use all observations for testing via k-fold cross-validation (about 4x more test points);
   several training seeds per candidate (averages out fit-to-noise); more observations per data set.
+
+## PINN-SR port check on THEIR Burgers data (ubuntu, 2026-12-07; runs/pinn_sr_port_check.sh, results/pinn_sr_their_data/)
+Their burgers.mat, their seed-1234 sensor draw (10 sensors x 101 times, 808 training points), 10 % noise,
+N_f 50000, compare/pinn_sr.py unchanged (only x shifted to [0, 16), see runs/pinn_sr_their_data.py).
+Paper (Fig. 2a): u_t = -1.009 u u_x + 0.099 u_xx, mean error 0.88 %.
+| run | terms found | u u_x | u_xx | mean rel err | data loss | hours (1 thread) |
+|---|---|---|---|---|---|---|
+| published ADO Adam (lr 1e-3, betas 0.99/0.9) | {u u_x, u_xx} | -1.0201 | 0.09982 | 1.09 % | 3.11e-4 | 9.2 |
+| adjusted ADO Adam (lr 1e-4, betas 0.9/0.999) | {u u_x, u_xx} | -1.0143 | 0.10066 | 1.05 % | 3.07e-4 | 9.2 |
+| adjusted + known backbone (our comparison mode) | {u_xx} (all 6 g terms dropped) | fixed -1 | 0.09978 | 0.22 % | 3.05e-4 | 3.7 |
+- All three PASS: exact terms, coefficients within ~1 % of the truth, as in the paper (1.05-1.09 % vs their 0.88 %;
+  the gap is within what the collocation draw explains: scipy LHS instead of pyDOE, float64).
+- The published Adam did NOT collapse here (10 % noise, their data); the collapse we saw was on our 1 %-noise data, so
+  the switch to the adjusted Adam stays a documented deviation, and on their data both settings give the same result.
+- Conclusion: the port reproduces the paper; PINN-SR results on our data reflect the method, not the port.
