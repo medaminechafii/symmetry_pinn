@@ -19,6 +19,9 @@ Option known_op (ours, not in their code): the same knowledge as our method. The
 library [1, u, ..., u^p, u_xx] (default p = 5 to match PolyG and pinn_sr --known-backbone; u_xx pinned active in mask;
 2nd-order autograd only). Default False = their method (whole right-hand side unknown, p = 3).
 
+their_logic (default True) = their train() loop; False = our 3 changes of 65e213a (library recomputed after the
+checkpoint reload, convergence only checked after the first mask update, convergence counter reset on a mask change).
+
     python -m compare.deepymod --source cubic --sig 1 --k 0 --seed 0 --experiment compare
     python -m compare.deepymod --source cubic --known-op --experiment compare
 """
@@ -48,6 +51,7 @@ class DConfig:
     holdout: str = "late"
     seed: int = 0
     known_op: bool = False           # True: the known-operator variant (see the module docstring)
+    their_logic: bool = True         # True: their train() loop exactly; False: our 3 changes (see train)
     hidden: tuple = (30, 30, 30, 30)
     poly_order: int = None           # None -> 5 if known_op else 3
     diff_order: int = 3
@@ -60,6 +64,7 @@ class DConfig:
     conv_patience: int = 200
     conv_delta: float = 1e-3
     max_iter: int = 100000
+    
 
     def __post_init__(self):
         if self.poly_order is None:
@@ -205,7 +210,19 @@ def train(cfg, X, y):
         if it % cfg.write_iter == 0:
             with torch.no_grad():
                 mse_test = torch.mean((net(Xte) - yte) ** 2).item()
-            if sched(it, mse_test, net, opt):
+            update = sched(it, mse_test, net, opt)
+            if cfg.their_logic:
+                # their train(): the mask comes from this epoch's library (computed before the step and before any
+                # checkpoint reload); convergence is checked at every write from the start, on this epoch's
+                # coefficients, and its counter is never reset
+                if update:
+                    mask = threshold_mask(theta, u_t, cfg.threshold, keep_idx=keep_idx)
+                norms = (torch.norm(u_t) / torch.norm(theta, dim=0).clamp_min(1e-12)).detach()
+                l1 = float((xi.detach().squeeze() / norms.clamp_min(1e-12)).abs().sum())
+                if conv(it, l1):
+                    break
+                continue
+            if update:
                 # Recompute library on the (possibly checkpoint-reloaded) net before thresholding
                 _, u_t, theta = library(net, Xtr, cfg.poly_order, cfg.diff_order, known)
                 new_mask = threshold_mask(theta, u_t, cfg.threshold, keep_idx=keep_idx)
