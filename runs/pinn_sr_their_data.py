@@ -12,6 +12,9 @@ Our collocation points come from scipy's Latin hypercube (as in all our PINN-SR 
 
     python runs/pinn_sr_their_data.py --adam published      (their ADO Adam: lr 1e-3, betas 0.99 / 0.9)
     python runs/pinn_sr_their_data.py --adam adjusted       (our default: lr 1e-4, betas 0.9 / 0.999)
+    python runs/pinn_sr_their_data.py --adam adjusted --known-backbone
+        (the mode used in our comparison: -u u_x fixed, library [u_xx, 1, u, ..., u^5]; pass = u_xx ~ 0.1 and g = 0,
+         i.e. no g term kept)
 Data: data/external/burgers.mat (downloaded on first use if missing; 376 KB). Results: results/pinn_sr_their_data/.
 """
 import argparse
@@ -33,6 +36,7 @@ import compare.pinn_sr as S                                                     
 URL = ("https://raw.githubusercontent.com/isds-neu/EQDiscovery/master/Examples/"
        "Discovery%20with%20Single%20Dataset/Burgers/burgers.mat")
 TRUE = {"u u_x": -1.0, "u_xx": 0.1}
+TRUE_KB = {"u_xx": 0.1}                                  # their Burgers has g = 0: every g term should be dropped
 
 
 def their_data(path, noise=0.1):
@@ -59,6 +63,7 @@ def their_data(path, noise=0.1):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--adam", choices=["published", "adjusted"], default="published")
+    ap.add_argument("--known-backbone", action="store_true")
     ap.add_argument("--n-colloc", type=int, default=50000)
     ap.add_argument("--pre-iter", type=int, default=10000)
     ap.add_argument("--ado-adam", type=int, default=1000)
@@ -72,17 +77,20 @@ def main():
     shift = -x[0]                                                               # x -> x + 8, domain [0, 16)
     S.D = SimpleNamespace(x=x + shift, T=float(t[-1]))
     adam = dict(ado_lr=1e-3, ado_betas=(0.99, 0.9)) if a.adam == "published" else {}
-    cfg = S.SRConfig(n_colloc=a.n_colloc, pre_iter=a.pre_iter, ado_adam=a.ado_adam, **adam)
+    cfg = S.SRConfig(n_colloc=a.n_colloc, pre_iter=a.pre_iter, ado_adam=a.ado_adam,
+                     known_backbone=a.known_backbone, **adam)
     t0 = time.time()
     net, lam, final = S.train(cfg, *(torch.as_tensor(v) for v in (xo + shift, to, uo)))
-    found = {n: float(c) for n, c in zip(S.NAMES, lam) if c != 0}
-    errs = {n: abs(found.get(n, 0.0) - v) / abs(v) for n, v in TRUE.items()}
-    res = dict(adam=a.adam, n_colloc=a.n_colloc, terms=found, correct_terms=set(found) == set(TRUE),
+    kb = a.known_backbone
+    true = TRUE_KB if kb else TRUE
+    found = {n: float(c) for n, c in zip(S.KB_NAMES if kb else S.NAMES, lam) if c != 0}
+    errs = {n: abs(found.get(n, 0.0) - v) / abs(v) for n, v in true.items()}
+    res = dict(adam=a.adam, known_backbone=kb, n_colloc=a.n_colloc, terms=found, correct_terms=set(found) == set(true),
                rel_err=errs, mean_rel_err=float(np.mean(list(errs.values()))), final=final,
                hours=(time.time() - t0) / 3600, paper="u_t = -1.009 u u_x + 0.099 u_xx (mean error 0.88 %)")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{a.adam}_nf{a.n_colloc}.json").write_text(json.dumps(res, indent=1, default=list))
+    (out / f"{a.adam}{'_kb' if kb else ''}_nf{a.n_colloc}.json").write_text(json.dumps(res, indent=1, default=list))
     print(json.dumps(res, indent=1, default=list))
 
 
