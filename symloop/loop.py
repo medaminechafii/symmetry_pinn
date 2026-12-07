@@ -1,5 +1,4 @@
-"""The symmetry loop for one data set (design notes section 9; acceptance rule section 15.5).
-
+"""The symmetry loop for one data set (design notes section 9; acceptance rule section 17, old rule section 15.5).
     lc = LoopConfig(base=Config(source="cubic", n_obs=1000, sig_pct=1, k=0, arm="poly"))
     result = run_loop(lc, experiment="loop_n1000")          # -> results/loop_n1000/loop_<label>_<hash>/
 
@@ -10,7 +9,10 @@
 2. pass p: SVD of the current model M, orthogonal to d/dx, d/dt and the accepted directions -> candidates, prepared
    (clean / sparse / none). Each candidate v ALONE: B's setup + mu L_sym(v), then the acceptance rule (decide).
    The pass stops after max_rej rejections or max_cand candidates.
-3. nothing new accepted -> stop. Otherwise COMBINED training with all accepted -> new M if R_comb <= 1 + delta.
+   Acceptance test "refit" (default): freeze the law (g_hat, nu_hat) of the candidate run and of B, retrain only the
+   network for each (refit_sq_err), and compare their errors at ALL observations with the paired test.
+   "heldout" (old rule): R = E_v / E_B <= 1 + delta and the paired test on the held-out points.
+3. nothing new accepted -> stop. Otherwise COMBINED training with all accepted -> new M if it passes the same test.
 Every training is a normal train.run (cached by its config hash); every step is appended to log.jsonl.
 The true generators are used ONLY in the log, for evaluation (keys res / true_found); no decision reads them.
 """
@@ -44,6 +46,8 @@ class LoopConfig:
     prep: str = "clean"
     thr: float = 0.1 #cleaning threshold, relative to the largest original coefficient
     learn: bool = True # train the candidate's non-zero components with the model
+    test: str = "refit" # acceptance test: "refit" (section 17) or "heldout" (R and paired test, section 15.5)
+    refit_iter: int = 2000 # L-BFGS iterations of each refit (test "refit")
     delta: float = 0.1 #accept only if R = E_v / E_B <= 1 + delta
     paired: bool = True # ... and the paired t-test does not find the candidate significantly worse
     alpha: float = 0.05
@@ -85,6 +89,31 @@ def held_out_sq_err(cfg, experiment):
         pred = net(torch.as_tensor(obs["x_obs"][hold]),torch.as_tensor(obs["t_obs"][hold])).numpy()
     return (pred - obs["u_obs"][hold])**2
 
+def refit_sq_err(cfg, experiment, iters):
+    """Freeze the law (g_hat, nu_hat) of a finished run and retrain ONLY its network, from its trained weights, on the
+    training points: data + lam * PDE loss, no symmetry loss, L-BFGS, the run's collocation points.
+    Returns the squared error against the NOISY observations at ALL points (training and held-out): fair between two
+    refits, because both have the same freedom (the network) and differ only in the law."""
+    eq = EQUATIONS[cfg.equation]()
+    net, g, nu = load_model(cfg, experiment)
+    for q in list(g.parameters()) + list(nu.parameters()):
+        q.requires_grad_(False)
+    obs = D.load(cfg.source, cfg.n_obs, cfg.sig_pct, cfg.k, cfg.layout)
+    train = torch.as_tensor(~D.holdout_mask(obs["t_obs"], cfg.holdout))
+    x, t, u = (torch.as_tensor(obs[key]) for key in ("x_obs", "t_obs", "u_obs"))
+    xc, tc = collocation(cfg)
+    opt = torch.optim.LBFGS(net.parameters(), max_iter=iters, line_search_fn="strong_wolfe",
+                            tolerance_grad=1e-14, tolerance_change=1e-12)
+    def closure():
+        opt.zero_grad()
+        J = jets(net, xc, tc, order=eq.order)
+        loss = torch.mean((net(x[train], t[train]) - u[train]) ** 2) + cfg.lam * torch.mean(eq.residual(J, xc, tc, g, nu()) ** 2)
+        loss.backward()
+        return loss
+    opt.step(closure)
+    with torch.no_grad():
+        return ((net(x, t) - u) ** 2).numpy()
+    
 def paired_test(e_v, e_B):
     """One-sided paired t-test of "the candidate is worse": d_i = e_v,i - e_B,i at the same held-out points.
     Returns (p, t); small p = significantly worse.  The noise variance cancels in mean(d)."""
@@ -97,11 +126,15 @@ def paired_test(e_v, e_B):
 
 
 def decide(lc, R, p, drift, dup_after):
-    """None = accept, else the reason for rejection (in this order)."""
-    if R > 1 + lc.delta:
-        return "R"
-    if lc.paired and p < lc.alpha:
-        return "paired"
+    """None = accept, else the reason for rejection (in this order). p: the paired test of the chosen test."""
+    if lc.test == "refit":
+        if p < lc.alpha:
+            return "refit"
+    else:
+        if R > 1 + lc.delta:
+            return "R"
+        if lc.paired and p < lc.alpha:
+            return "paired"
     if lc.max_drift is not None and drift > lc.max_drift:
         return "drift"
     if dup_after < lc.dup:
@@ -138,6 +171,13 @@ def run_loop(lc, experiment="loop", verbose=True):
         """B's setup + mu L_sym(rows of V, scaled coordinates); returns (config, metrics)."""
         cfg = replace(lc.base, seed=seed,mu=lc.mu, W=C.original(V,scale).tolist(),scale=scale.tolist(),learn_gen=lc.learn)
         return cfg, run(cfg, experiment, verbose=False)
+    
+    def errors(cfg):
+        """Per-point errors the paired test compares: refit errors at all points, or held-out errors."""
+        if lc.test == "refit":
+            return refit_sq_err(cfg, experiment, lc.refit_iter)
+        return held_out_sq_err(cfg, experiment)
+
     trivial = [np.eye(30)[i] for i in C.TRIVIAL]
     named = [gn for gn in eq.GENERATORS if gn not in ("d/dx", "d/dt")]
     def res(vecs):
@@ -148,9 +188,9 @@ def run_loop(lc, experiment="loop", verbose=True):
     best = int(np.argmin([m["err_hold"] for m in base]))
     B_cfg, B = base_cfgs[best], base[best]
     E_B, seed = B["err_hold"], B_cfg.seed
-    e_B = held_out_sq_err(B_cfg, experiment)
+    e_B = errors(B_cfg)
     scale = rms_scale(matrix(B_cfg, experiment, basis))
-    log(step="baseline", E=[m["err_hold"] for m in base], seeds=list(lc.base_seeds), best_seed=seed, E_B=E_B,
+    log(step="baseline", test = lc.test, E=[m["err_hold"] for m in base], seeds=list(lc.base_seeds), best_seed=seed, E_B=E_B,
         nu_hat=B["nu_hat"], c=B["c"])
     accepted, acc_runs = [], []
     M_cfg, M = B_cfg, B
@@ -168,7 +208,7 @@ def run_loop(lc, experiment="loop", verbose=True):
             cfg, m = train_with(v, seed)
             v_fin = np.array(m["gen_final"][0]) if lc.learn else v
             R = m["err_hold"] / E_B
-            p_val, t_val = paired_test(held_out_sq_err(cfg, experiment), e_B)
+            p_val, t_val = paired_test(errors(cfg), e_B)
             drift = C.angle_deg(v, v_fin)
             dup_after = C.span_distance(v_fin, trivial + accepted + new)
             reason = decide(lc, R, p_val, drift, dup_after)
@@ -192,8 +232,9 @@ def run_loop(lc, experiment="loop", verbose=True):
         else:
             comb_cfg, comb = train_with(np.array(accepted), seed)
         R_c = comb["err_hold"] / E_B
-        ok = R_c <= 1 + lc.delta
-        log(step="combined", p=p, n_accepted=len(accepted), R=R_c, ok=ok, nu_hat=comb["nu_hat"], c=comb["c"])
+        p_c = paired_test(errors(comb_cfg), e_B)[0]
+        ok = p_c >= lc.alpha if lc.test == "refit" else R_c <= 1 + lc.delta
+        log(step="combined", p=p, n_accepted=len(accepted), R=R_c, p_paired=p_c, ok=ok, nu_hat=comb["nu_hat"], c=comb["c"])
         if ok:
             M_cfg, M = comb_cfg, comb
         if p == lc.max_passes:

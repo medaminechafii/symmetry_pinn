@@ -164,3 +164,17 @@ PINN-SR on sensors (6.7 h published, 3.3 h known backbone, one thread each):
   nu to 0.14 %, but g_hat has the same wrong shape as on scattered data: u^3 1.5x too large plus -0.62 u^4.
 - The loop (c3 -0.986, others < 1e-3) and the oracle (rhs 0.00077) get the shape right: on |u| < 0.8 the data
   cannot tell -u^3 from -1.5 u^3 - 0.6 u^4, the scaling symmetry can.
+
+### 10 % noise, sensors: random held-out split instead of the late window (Mac, 2026-12-05; results/sensors_s10_random/)
+holdout = "random" (26 %, seed 0): 762 training / 238 held-out points, 25 % of them at t < 0.5 (late window: none).
+| k | late window: outcome | random split: outcome | random: rhs_err base / loop / oracle | nu err base / loop |
+|---|---|---|---|---|
+| 0 | scaling only (correct) | TRUE scaling REJECTED by the paired test (R 1.010, p 0.0065); nothing accepted | 0.035 / 0.035 / 0.016 | 0.42 / 0.42 % |
+| 1 | scaling + 2 false -> g_hat ~ 0 | scaling + 1 false (R 1.015, p 0.21); c3 -0.86 | 0.029 / 0.027 / 0.004 | 0.51 / 1.62 % |
+| 2 | scaling + 2 false -> g_hat ~ 0 | scaling + 2 false (one Galilean, R 1.034, p 0.10) -> g_hat ~ 0 | 0.062 / 0.145 / 0.024 | 2.9 / 18 % |
+- The random split does NOT fix it (k 2 unchanged, k 1 milder, k 0 now wrong the other way: a true symmetry rejected).
+- True and false candidates overlap in R on noisy held-out data (true 0.987-1.010, false 1.015-1.034), while their
+  error against the clean solution separates clearly (R_clean true <= 1.03, false >= 1.63): the information is there,
+  the ~240 noisy held-out points do not resolve it. Not a matter of which points are held out but of how many.
+- Next ideas (not tested): use all observations for testing via k-fold cross-validation (about 4x more test points);
+  several training seeds per candidate (averages out fit-to-noise); more observations per data set.

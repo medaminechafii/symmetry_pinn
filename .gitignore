@@ -16,3 +16,6 @@ results/*
 *.toc
 # OS
 .DS_Store
+
+# external data sets (third-party, not redistributed)
+data/external/

@@ -528,3 +528,37 @@ rd_exp diagnosis (2026-12-04): why the loop misses the u-shift (x d/dx + 2t d/dt
   it fixes g_hat (oracle: relative error 1.1 % -> 0.06 %, uniform over u; rhs_err 12x lower).
 - Possible remedies (not tested): more observations at early times; several experiments (initial conditions) in one
   training; weighting the criterion by data density. Recorded as a limitation of the method.
+
+## 17. Acceptance rule: the frozen-equation refit test (offline check, Mac, 2026-12-07)
+Motivation. The current rule (R <= 1.1 and the paired test, both on the held-out points) judges the candidate's NETWORK.
+The baselines already fit the data at the noise level (cubic 1 %: noise variance 4.1e-6, held-out error 3.9e-6 base /
+3.7e-6 loop, while rhs_err improves 3.7x), so the held-out error barely moves, and a symmetry penalty can make u_hat
+better while the law gets worse (kdv_cubic, N 50 in 15.7, 10 % noise). Across all 143 logged candidates R never
+rejected anything the paired test would have kept (0 cases; the paired test alone rejected 5), so R is redundant.
+Proposal (user wants 1-2 conditions, no solver: real data have unknown boundary conditions):
+- Freeze the law of the candidate V (g_hat, nu_hat) and of the baseline B. For each, retrain ONLY the solution network
+  on the training points with data + lam * PDE loss (no symmetry loss), L-BFGS 2000 iterations, same collocation points.
+  "own" start: each refit starts from its own trained network; "common": both from B's network.
+- Squared errors against the noisy observations at ALL points (training + held-out: fair, because both refits have
+  exactly the same freedom; only the law differs); one-sided paired t-test of "V is worse"; accept if p >= 0.05.
+- Big picture: the symmetry PROPOSES a law; the refit JUDGES the law alone (u_hat is a nuisance fitted for each law,
+  as in a profile likelihood), not the side effect of the penalty on u_hat.
+Check: notes/refit_check/ (refit_check.py, run_all.sh, all.jsonl): 39 logged candidates from 13 chains (sensors 1 %,
+sensors 10 % late k0-2, 10 % random k0-2, pilot 9 rd_cubic / rd_cubic_e01 / rd_u5, KdV pilot), no new loop training;
+~30 s per refit (Burgers/RD), ~70 s (KdV). Ground truth: the candidate's law is better than B's (rhs_err_V < rhs_err_B).
+Wrong decisions out of 38 (kdv_const 2.1 left out: marginally better than B, rejected by every rule):
+| rule | wrong | which |
+|---|---|---|
+| current (R <= 1.1 + paired on held-out) | 11 | 7 false acceptances at 10 % noise, rd_u5 wrong weight, true scaling rejected (10 % random k0), kdv_cubic 1.1 and 1.3 |
+| refit, own start, paired on all points | 4 | kdv_cubic 1.1 / 1.3 / 1.4 (ratio 1.005, p 0.44 for 1.1), 10 % late k1 1.3 (p 0.054) |
+| refit, common start | 3 | kdv_cubic 1.3 / 1.4, TRUE rd_cubic scaling rejected (p 0.006) |
+- Fixed by the refit: false Galilean/projective candidates at 10 % noise p 0.014-0.035 (current p 0.17-0.26); the true
+  scaling of 10 % random k0 accepted (p 0.115; current 0.0065); rd_u5 weight -1 rejected (p 0.037; its rhs_err 0.039 vs
+  0.032). All true symmetries stay accepted (cubic, rd_cubic, kdv_g0 x3, kdv_const x2, the scaling in every 10 % draw).
+- The gain comes from testing on all ~1000 points: on the held-out points only, the refit gives the same p as now.
+- kdv_cubic is not fixed: the false law fits only 0.5 % worse; rhs_err 0.034 vs 0.023 is inside the noise. Common start
+  rejects 1.1 (p 0.038) but its bias toward B's law also rejects the true rd_cubic scaling -> prefer own start.
+- One draw per chain, decisive candidates selected: an indication, not a rate.
+Proposed rule (not implemented, needs OK): one condition = refit (own start) + paired test on all observations,
+p >= 0.05; replaces R <= 1.1 and the held-out paired test. The duplicate check stays as bookkeeping.
+Limitation to state: two laws whose solutions differ by less than the noise cannot be told apart by any test on the data.
