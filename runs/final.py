@@ -41,7 +41,8 @@ MLP_SOURCES = ("cubic", "g0", "burgers_const", "rd_cubic", "cubic_e01")
 # rough single-thread hours per job kind (pilots / port checks), used to order the queue longest first
 EST_HOURS = {("kdv", "chain"): 11, ("C", "pinn_sr_pub"): 9, ("C", "pinn_sr_kb"): 3.7, ("mlp", "upinn"): 1.5,
              ("mlp", "chain"): 1.5, ("mlp_mu01", "chain"): 1.5, ("A", "chain"): 1.2, ("B", "chain"): 1.2,
-             ("C", "deepymod_ko"): 0.3, ("C", "deepymod"): 0.3, ("C", "lienlsd"): 0.1}
+             ("C", "deepymod_ko"): 0.3, ("C", "deepymod"): 0.3, ("C", "lienlsd"): 0.1,
+             ("C_rd", "pinn_sr_kb"): 3.7, ("C_rd", "deepymod_ko"): 0.3, ("C_rd", "deepymod"): 0.3, ("C_rd", "lienlsd"): 0.1}
 
 
 def est(name):
@@ -82,7 +83,11 @@ def jobs(block):
         for kind in ("pinn_sr_kb", "deepymod_ko", "deepymod", "lienlsd"):
             out += [job("C", kind, s, 1000, sig, lay, k) for s, sig, lay, k in data]
         return out
-    raise SystemExit(f"unknown block {block!r} (A, mlp, B, kdv, C)")
+    if block == "C_rd":
+        return [job("C_rd", kind, s, 1000, 1, "scattered", k)
+                for s in ("rd_cubic", "rd_lin", "heat", "fisher")
+                for kind in ("pinn_sr_kb", "deepymod_ko", "deepymod", "lienlsd") for k in KS]
+    raise SystemExit(f"unknown block {block!r} (A, mlp, mlp_mu01, B, kdv, C, C_rd)")
 
 
 def make_data(block):
