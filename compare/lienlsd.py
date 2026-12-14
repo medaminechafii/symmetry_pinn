@@ -78,7 +78,8 @@ def derivatives(cfg, experiment):
     train_run(fit, experiment, verbose=False)
     net, _, _ = load_model(fit, experiment)
     rng = np.random.default_rng(cfg.seed)
-    x, t = as_inputs(rng.uniform(0.0, D.L, cfg.n_points), rng.uniform(0.0, D.T, cfg.n_points))
+    t_max = 1.5 if (cfg.deriv == "data" and cfg.holdout == "late") else D.T
+    x, t = as_inputs(rng.uniform(0.0, D.L, cfg.n_points), rng.uniform(0.0, t_max, cfg.n_points))
     J = jets(net, x, t, order=2)
     J["u_tx"] = d(J["u_t"], x)
     P = {key: v.detach().numpy() for key, v in J.items()}

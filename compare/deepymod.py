@@ -237,7 +237,8 @@ def train(cfg, X, y):
                     break
     u, u_t, theta = library(net, Xtr, cfg.poly_order, cfg.diff_order, known)
     xi = least_squares(theta, u_t, mask).detach().squeeze().numpy()
-    final = dict(iterations=it + 1, data=float(torch.mean((u - ytr) ** 2)), reg=float(torch.mean((u_t[:, 0] - theta.detach() @ torch.as_tensor(xi)) ** 2)))
+    final = dict(iterations=it + 1, data=float(torch.mean((u - ytr) ** 2).detach()),
+                 reg=float(torch.mean((u_t[:, 0] - theta.detach() @ torch.as_tensor(xi)) ** 2).detach()))
     return net, xi, final
 
 

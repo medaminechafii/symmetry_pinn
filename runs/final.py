@@ -40,8 +40,8 @@ KDV_CASES = [("kdv_g0", "poly"), ("kdv_const", "poly0"), ("kdv_cubic", "poly")]
 MLP_SOURCES = ("cubic", "g0", "burgers_const", "rd_cubic", "cubic_e01")
 # rough single-thread hours per job kind (pilots / port checks), used to order the queue longest first
 EST_HOURS = {("kdv", "chain"): 11, ("C", "pinn_sr_pub"): 9, ("C", "pinn_sr_kb"): 3.7, ("mlp", "upinn"): 1.5,
-             ("mlp", "chain"): 1.5, ("A", "chain"): 1.2, ("B", "chain"): 1.2, ("C", "deepymod_ko"): 0.3,
-             ("C", "deepymod"): 0.3, ("C", "lienlsd"): 0.1}
+             ("mlp", "chain"): 1.5, ("mlp_mu01", "chain"): 1.5, ("A", "chain"): 1.2, ("B", "chain"): 1.2,
+             ("C", "deepymod_ko"): 0.3, ("C", "deepymod"): 0.3, ("C", "lienlsd"): 0.1}
 
 
 def est(name):
@@ -68,6 +68,9 @@ def jobs(block):
         data = [(s, sig, k) for s in MLP_SOURCES for sig in (1, 10) for k in KS]
         return ([job("mlp", "upinn", s, 1000, sig, "scattered", k, "MLP0") for s, sig, k in data]
                 + [job("mlp", "chain", s, 1000, sig, "scattered", k, "MLP0") for s, sig, k in data])
+    if block == "mlp_mu01":
+        data = [(s, sig, k) for s in MLP_SOURCES for sig in (1, 10) for k in KS]
+        return [job("mlp_mu01", "chain", s, 1000, sig, "scattered", k, "MLP0") for s, sig, k in data]
     if block == "B":
         return [job("B", "chain", s, 1000, 1, "scattered", k, arm) for s, arm in B_CASES for k in KS]
     if block == "kdv":
@@ -107,8 +110,9 @@ def run_job(name):
         from symloop.loop import LoopConfig, run_loop
         from symloop.train import Config
         base = Config(arm=p["arm"], **common)
-        print(json.dumps(run_loop(LoopConfig(base=base), exp), indent=1), flush=True)
-        print(json.dumps(oracle(base, exp), indent=1))
+        mu = 0.1 if p["block"] == "mlp_mu01" else 1.0
+        print(json.dumps(run_loop(LoopConfig(base=base, mu=mu), exp), indent=1), flush=True)
+        print(json.dumps(oracle(base, exp, mu=mu), indent=1))
     elif kind == "upinn":
         from compare.upinn import UConfig, run
         print(json.dumps(run(UConfig(**common), exp), indent=1))

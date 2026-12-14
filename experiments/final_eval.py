@@ -68,11 +68,18 @@ def chain_row(folder, exp):
     true = list(eq.true_symmetries(base.source))
     nontrivial = [n for n in true if n not in O.TRIVIAL]
     B, orc = baseline_and_oracle(base, exp, nontrivial)
-    dists = []
+    dists, dists_unscaled, true_dist_unscaled = [], [], {}
     if res["accepted_vectors"]:         # stored in the chain's scaled coordinates (columns / B's RMS scales)
         scale = np.array(next(c.scale for c, m in runs_of(base, exp) if c.scale is not None and c.seed == B.seed))
         span = [generator_vector(eq.GENERATORS[n]) * scale for n in true]
         dists = [C.span_distance(np.asarray(v), span) for v in res["accepted_vectors"]]
+        acc_orig = [C.original(np.asarray(v), scale) for v in res["accepted_vectors"]]
+        span_unscaled = [generator_vector(eq.GENERATORS[n]) for n in true]
+        dists_unscaled = [C.span_distance(v, span_unscaled) for v in acc_orig]
+        triv_orig = [generator_vector(eq.GENERATORS[n]) for n in O.TRIVIAL]
+        true_dist_unscaled = {n: C.span_distance(generator_vector(eq.GENERATORS[n]), triv_orig + acc_orig) for n in nontrivial}
+    else:
+        true_dist_unscaled = {n: 1.0 for n in nontrivial}
     final_cfg = T.Config(**json.loads((T.RESULTS / exp / res["final_run"] / "config.json").read_text()))
     mB = metrics(B, exp)
     o = dict(baseline=mB, oracle=mB if orc is B else metrics(orc, exp))
@@ -82,6 +89,7 @@ def chain_row(folder, exp):
     return dict(source=base.source, sig=base.sig_pct, n=base.n_obs, layout=base.layout, k=base.k, arm=base.arm,
                 true=nontrivial, n_cand=len(cands), n_acc=len(dists),
                 n_correct=sum(d < TOL for d in dists), n_false=sum(d >= TOL for d in dists), dist=dists,
+                dist_unscaled=dists_unscaled, true_dist_unscaled=true_dist_unscaled,
                 final_model=res["final"], base=o["baseline"], loop=final, oracle=o["oracle"],
                 hours=(max(times) - min(times)).total_seconds() / 3600 if times else None)
 
@@ -141,7 +149,7 @@ def main():
                 rows.append(chain_row(folder, exp))
                 print(block, folder.name, "done", flush=True)
         rows.sort(key=lambda r: (r["source"], r["n"], r["sig"], r["layout"], r["k"]))
-        up = upinn_rows(exp) if block == "mlp" else None
+        up = upinn_rows("final_mlp") if block in ("mlp", "mlp_mu01") else None
         (out / f"{block}.md").write_text(table(block, rows, up))
         (T.RESULTS / f"final_eval_{block}.json").write_text(json.dumps(
             dict(chains=rows, upinn={f"{s}_s{g}_k{k}": v for (s, g, k), v in (up or {}).items()}), indent=1))

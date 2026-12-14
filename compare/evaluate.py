@@ -58,6 +58,22 @@ def hold_err(predict, cfg):
     return float(np.mean((predict(x, t) - u) ** 2))
 
 
+def hold_err_clean(predict, cfg):
+    """Mean squared error against the NOISELESS solution at the held-out observation points."""
+    obs = D.load(cfg.source, cfg.n_obs, cfg.sig_pct, cfg.k, cfg.layout)
+    hold = D.holdout_mask(obs["t_obs"], cfg.holdout)
+    return float(np.mean((predict(obs["x_obs"][hold], obs["t_obs"][hold]) - obs["u_clean"][hold]) ** 2))
+
+
+def u_err_clean(predict, source, k):
+    """Relative RMS solution error on the full dense NOISELESS grid of experiment k."""
+    s = np.load(D.DATA / f"dense_{source}.npz")
+    U = s["U"][k]                                                    # (n_t, N_X)
+    T, X = np.meshgrid(s["t"], s["x"], indexing="ij")
+    pred = predict(X.ravel(), T.ravel())
+    return float(np.sqrt(np.mean((pred - U.ravel()) ** 2) / np.mean(U ** 2)))
+
+
 def stlsq(X, y, threshold=0.1, alpha=0.05, max_iter=20):
     """Sequentially thresholded ridge regression as pysindy's STLSQ with its defaults: ridge fit, drop |w| < threshold,
     refit on the rest until the support stops changing; then an unregularised least-squares refit on the support."""
@@ -116,7 +132,9 @@ def evaluate(m, cfg, sindy=False):
     """All common numbers for one method result m (dict with F_hat, g_hat, predict, nu)."""
     nu_true = EQUATIONS[cfg.equation]().nu_true
     out = dict(rhs_err=rhs_err(m["F_hat"], cfg.source, cfg.k), g_err=g_err(m["g_hat"], cfg.source, cfg.k),
-               hold_err=hold_err(m["predict"], cfg), nu_err=abs(m["nu"] - nu_true) / nu_true)
+               hold_err=hold_err(m["predict"], cfg), hold_err_clean=hold_err_clean(m["predict"], cfg),
+               u_err_clean=u_err_clean(m["predict"], cfg.source, cfg.k),
+               nu_err=abs(m["nu"] - nu_true) / nu_true)
     if sindy:
         w = sindy_g(m["g_hat"], cfg)
         out["sindy"] = {name: float(c) for name, c in zip(LIB_NAMES, w) if abs(c) > 1e-10}
