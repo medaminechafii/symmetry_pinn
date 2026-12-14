@@ -73,7 +73,7 @@ def chain_row(folder, exp):
         scale = np.array(next(c.scale for c, m in runs_of(base, exp) if c.scale is not None and c.seed == B.seed))
         span = [generator_vector(eq.GENERATORS[n]) * scale for n in true]
         dists = [C.span_distance(np.asarray(v), span) for v in res["accepted_vectors"]]
-        acc_orig = [C.original(np.asarray(v), scale) for v in res["accepted_vectors"]]
+        acc_orig = list(C.original(np.asarray(res["accepted_vectors"]), scale))
         span_unscaled = [generator_vector(eq.GENERATORS[n]) for n in true]
         dists_unscaled = [C.span_distance(v, span_unscaled) for v in acc_orig]
         triv_orig = [generator_vector(eq.GENERATORS[n]) for n in O.TRIVIAL]
